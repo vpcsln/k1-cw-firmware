@@ -1,0 +1,236 @@
+/* Renders all 14 K1-CW UI screens to 512x256 PPM images for visual inspection. */
+#include <stdio.h>
+#include <string.h>
+
+#include "cw/cw_storage.h"
+#include "cw/morse_tables.h"
+#include "driver/keyboard.h"
+#include "trainer/morse_trainer.h"
+#include "trainer/qso_bot.h"
+#include "ui/ui.h"
+#include "ui/ui_menu.h"
+#include "ui/ui_trainer.h"
+#include "ui/ui_trx.h"
+
+extern void SIM_FlashReset(void);
+extern void SIM_SaveLcdPpm(const char *path);
+
+static void snap(const char *name)
+{
+    char path[128];
+    snprintf(path, sizeof(path), "screenshots/%s.ppm", name);
+    UI_RenderActive();
+    SIM_SaveLcdPpm(path);
+    printf("Rendered %s\n", path);
+}
+
+int main(void)
+{
+    SIM_FlashReset();
+    CW_StoreInit();
+    strcpy(gCwCfg.my_call, "DL1CW");
+    gCwCfg.freq_10hz = 14405000u;
+    gCwCfg.keyer.wpm = 20u;
+
+    /* Populate realistic progress stats */
+    gCwProg.lesson[0]    = 14u;
+    gCwProg.win_n        = 50u;
+    gCwProg.win          = 0x0003FFFFFFFFFFEFull; /* 46/50 = 92% */
+    gCwProg.newest_n     = 20u;
+    gCwProg.newest_win   = 0x000FFFFDu; /* 19/20 = 95% */
+    gCwProg.total_prompts = 1420u;
+    gCwProg.total_right   = 1292u;
+    gCwProg.total_sessions= 19u;
+    gCwProg.total_minutes = 85u;
+    gCwProg.best_streak   = 24u;
+    gCwProg.cur_streak    = 12u;
+    gCwProg.qso_completed = 6u;
+    for (uint8_t i = 0u; i < 14u; i++) {
+        const uint8_t sym = MORSE_SymAt(i);
+        const int8_t  idx = MORSE_Index(sym);
+        gCwProg.tries[idx] = 40u;
+        gCwProg.right[idx] = (uint8_t)(32u + (i % 8u));
+    }
+    gCwProg.tries[MORSE_Index('X')] = 25u;
+    gCwProg.right[MORSE_Index('X')] = 17u; /* 68% weakest */
+
+    /* 1. Welcome Splash */
+    UI_DisplayWelcome();
+    SIM_SaveLcdPpm("screenshots/01_welcome.ppm");
+    printf("Rendered screenshots/01_welcome.ppm\n");
+
+    /* 2. CW Transceiver Home (active RX & TX decode + signal meter) */
+    memset(&gTrxState, 0, sizeof(gTrxState));
+    CW_DecInit(&gTrxState.dec, 20u);
+    gTrxState.dec.rx_inited   = true;
+    gTrxState.dec.rx_down     = true;
+    gTrxState.dec.rx_rssi_hdb = 162u;
+    gTrxState.dec.rx_noise_q8 = 110 << 8;
+    gTrxState.dec.rx_thr_hdb  = 126u;
+    gTrxState.dec.rx_dit_ms   = 55u;
+    strcpy(gTrxState.dec.rx_pat, "-.-.");
+    strcpy(gTrxState.dec.rx_text, "CQ CQ DE OE1WKL OE1WKL PSE K");
+    gTrxState.dec.rx_len = (uint8_t)strlen(gTrxState.dec.rx_text);
+    strcpy(gTrxState.dec.tx_text, "OE1WKL DE DL1CW KN");
+    gTrxState.dec.tx_len = (uint8_t)strlen(gTrxState.dec.tx_text);
+    gScreenToDisplay = DISPLAY_MAIN;
+    snap("02_cw_trx_home");
+
+    /* 3. Quick Mode Hub (F+1) */
+    gTrxState.hub_cursor = 0u;
+    gScreenToDisplay = DISPLAY_HUB;
+    snap("03_mode_hub");
+
+    /* 4. CW Memories Popup (F+2) */
+    gTrxState.mem_cursor = 0u;
+    gScreenToDisplay = DISPLAY_MEMORIES;
+    snap("04_cw_memories");
+
+    /* 5. CW Band/Channel Picker (F+3) */
+    gTrxState.chan_cursor = 3u;
+    gScreenToDisplay = DISPLAY_CHANNELS;
+    snap("05_cw_channels");
+
+    /* 6. Hierarchical Main Menu (Level 0 Categories) */
+    UI_MenuOpen();
+    gMenuState.cursor = 2u;
+    gScreenToDisplay = DISPLAY_MENU;
+    snap("06_menu_categories");
+
+    /* 7. Keyer & Audio Menu with Inline Slider Edit */
+    UI_MenuOpenView(MVIEW_KEYER_AUDIO);
+    gMenuState.cursor = 1u; /* Keyer WPM */
+    uint8_t arg = 0u;
+    UI_MenuHandleKey(KEY_MENU, false, &arg); /* enter inline edit */
+    snap("07_menu_inline_edit");
+
+    /* 8. Snapshots Manager */
+    UI_MenuOpenView(MVIEW_SNAPSHOTS);
+    gMenuState.cursor = 1u;
+    snap("08_menu_snapshots");
+
+    /* 9. Koch Learn New Character (Big 2x Char + Graphical Dot/Dash Blocks + Streak Pips) */
+    MT_Start(&gTrainer, MT_MODE_KOCH_LEARN, 1u, 1000u);
+    gTrainer.prompt[0]      = 'K';
+    gTrainer.prompt_len     = 1u;
+    gTrainer.reveal_prompt  = true;
+    gTrainer.g_learn_streak = 2u;
+    gTrainer.state          = MT_ST_THINK;
+    gTrainerUi.live_dit     = true;
+    gTrainerUi.live_dah     = false;
+    gTrainerUi.panel_open   = false;
+    gScreenToDisplay = DISPLAY_TRAINER;
+    snap("09_koch_learn");
+
+    /* 10. Echo Trainer Wrong Feedback with Exact Diff (EXP vs GOT) */
+    MT_Start(&gTrainer, MT_MODE_ECHO, 2u, 2000u);
+    gTrainer.prompt[0] = 'P'; gTrainer.prompt[1] = 'A'; gTrainer.prompt[2] = 'R';
+    gTrainer.prompt[3] = 'I'; gTrainer.prompt[4] = 'S'; gTrainer.prompt_len = 5u;
+    gTrainer.answer[0] = 'P'; gTrainer.answer[1] = 'A'; gTrainer.answer[2] = 'K';
+    gTrainer.answer[3] = 'I'; gTrainer.answer[4] = 'S'; gTrainer.answer_len = 5u;
+    gTrainer.reveal_prompt = true;
+    gTrainer.state         = MT_ST_FEEDBACK;
+    gTrainer.verdict       = MT_VERDICT_WRONG;
+    gTrainer.exp_sym       = 'R';
+    gTrainer.got_sym       = 'K';
+    gTrainer.sess_done     = 18u;
+    gTrainer.sess_right    = 16u;
+    gTrainerUi.live_dit    = false;
+    snap("10_echo_wrong_diff");
+
+    /* 11. CW Generator (Big 2x Word Reveal + Modifiers) */
+    gCwCfg.train.source       = TSRC_WORDS;
+    gCwCfg.train.word_doubler = WDBL_LESS_ICS;
+    MT_Start(&gTrainer, MT_MODE_GEN, 3u, 3000u);
+    gTrainer.prompt[0] = 'R'; gTrainer.prompt[1] = 'A'; gTrainer.prompt[2] = 'D';
+    gTrainer.prompt[3] = 'I'; gTrainer.prompt[4] = 'O'; gTrainer.prompt_len = 5u;
+    gTrainer.reveal_prompt  = true;
+    gTrainer.state          = MT_ST_REVEAL;
+    gTrainer.gen_words_sent = 14u;
+    strcpy(gTrainerUi.prev_word, "SIGNAL");
+    snap("11_cw_generator");
+
+    /* 12. In-Session Context Action Panel */
+    UI_TrainerBuildPanel();
+    gTrainerUi.panel_open   = true;
+    gTrainerUi.panel_cursor = 1u;
+    snap("12_trainer_action_panel");
+    gTrainerUi.panel_open = false;
+
+    /* 13. Paddle Check Hardware Diagnostic Screen */
+    MT_Start(&gTrainer, MT_MODE_PADDLE, 4u, 4000u);
+    gTrainer.pchk_stage       = MT_PCHK_SQUEEZE;
+    strcpy(gTrainer.hint_line, "SQUEEZE BOTH LEVERS");
+    gTrainerUi.live_dit       = true;
+    gTrainerUi.live_dah       = true;
+    gTrainerUi.live_ptt       = false;
+    gTrainerUi.hw_diag.jack_raw  = CW_IN_LEFT | CW_IN_RIGHT;
+    gTrainerUi.hw_diag.side_raw  = 0u;
+    gTrainerUi.hw_diag.reg64_amp = 32140u;
+    snap("13_paddle_check");
+
+    /* 14. QSO Bot Live Simulated QSO */
+    QSO_Start(&gTrainerUi.qso, QSO_STYLE_STANDARD, QSO_DIFF_NORMAL, 5u, 5000u);
+    strcpy(gTrainerUi.qso.bot_call, "OE1WKL");
+    strcpy(gTrainerUi.qso.status_msg, "SEND RST + INFO");
+    strcpy(gTrainerUi.qso.last_bot_tx, "DL1CW DE OE1WKL R GM UR 599 NAME WILLI QTH VIENNA");
+    strcpy(gTrainerUi.qso.user_buf, "R UR 599 ");
+    gTrainerUi.qso.user_len = 9u;
+    strcpy(gTrainerUi.qso.hint_msg, "R UR 599 TU");
+    gTrainerUi.qso.qsos_this_session = 2u;
+    gScreenToDisplay = DISPLAY_QSOBOT;
+    snap("14_qso_bot");
+
+    /* 15. Progress Dashboard Page 1 (Overview) */
+    gTrainerUi.stats_page = 0u;
+    gScreenToDisplay = DISPLAY_STATS;
+    snap("15_stats_overview");
+
+    /* 16. Progress Dashboard Page 2 (Per-Character Mastery Grid) */
+    gTrainerUi.stats_page   = 1u;
+    gTrainerUi.stats_cursor = 2u;
+    snap("16_stats_char_grid");
+
+    /* 17. Free Keying Practice */
+    MT_Start(&gTrainer, MT_MODE_FREE, 6u, 6000u);
+    strcpy(gTrainer.free_buf, "CQ CQ DE DL1CW DL1CW PSE K ");
+    gTrainer.free_len = (uint8_t)strlen(gTrainer.free_buf);
+    strcpy(gTrainer.cur_pat, "-.-");
+    gTrainer.cur_depth = 3u;
+    gTrainerUi.live_dit = false;
+    gTrainerUi.live_dah = true;
+    gScreenToDisplay = DISPLAY_TRAINER;
+    snap("17_free_keying");
+
+    /* 18. On-Radio Text Editor (Callsign / Memory) */
+    UI_MenuOpenView(MVIEW_RADIO_SYS);
+    gMenuState.cursor = 9u; /* My Call */
+    UI_MenuHandleKey(KEY_MENU, false, &arg);
+    gMenuState.text_pos = 2u;
+    gScreenToDisplay = DISPLAY_MENU;
+    snap("18_menu_text_editor");
+
+    /* 19. About Screen */
+    UI_MenuOpenView(MVIEW_ABOUT);
+    gScreenToDisplay = DISPLAY_MENU;
+    snap("19_menu_about");
+
+    /* 20. Guided Course Active (Master Char with Progress Bar) */
+    gCwProg.lesson[0] = 6u;
+    MT_Start(&gTrainer, MT_MODE_GUIDED, 7u, 7000u);
+    gTrainer.g_step = 7u; /* GS_MASTER_CHAR */
+    strcpy(gTrainer.step_title, "L6 MASTER 90%");
+    gTrainer.prompt[0] = 'S'; gTrainer.prompt[1] = 'K'; gTrainer.prompt[2] = 'M';
+    gTrainer.prompt_len = 3u;
+    gTrainer.answer[0] = 'S'; gTrainer.answer[1] = 'K'; gTrainer.answer_len = 2u;
+    strcpy(gTrainer.cur_pat, "--");
+    gTrainer.cur_depth = 2u;
+    gTrainer.state = MT_ST_ANSWER;
+    gTrainer.reveal_prompt = false;
+    gTrainerUi.live_dit = false;
+    gTrainerUi.live_dah = true;
+    gScreenToDisplay = DISPLAY_TRAINER;
+    snap("20_guided_course");
+
+    return 0;
+}

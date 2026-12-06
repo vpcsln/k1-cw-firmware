@@ -1,0 +1,12 @@
+build/
+tests/build/
+tests/screenshots/
+*.o
+*.elf
+*.map
+*.bin
+*.hex
+__pycache__/
+*.pyc
+.DS_Store
+compile_commands.json
