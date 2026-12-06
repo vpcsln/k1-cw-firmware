@@ -1,0 +1,201 @@
+#ifndef TRAINER_MORSE_TRAINER_H
+#define TRAINER_MORSE_TRAINER_H
+
+#include <stdbool.h>
+#include <stdint.h>
+#include "cw/cw_keyer.h"
+#include "cw/cw_storage.h"
+#include "cw/morse_tables.h"
+#include "trainer/morse_player.h"
+
+#define MT_PROMPT_MAX   12u
+#define MT_ANSWER_MAX   16u
+#define MT_FREE_MAX     48u
+
+typedef enum {
+    MT_MODE_GUIDED = 0,
+    MT_MODE_KOCH_LEARN,
+    MT_MODE_KOCH_PREVIEW,
+    MT_MODE_KOCH_GEN,
+    MT_MODE_KOCH_ECHO,
+    MT_MODE_ECHO,
+    MT_MODE_GEN,
+    MT_MODE_FREE,
+    MT_MODE_PADDLE,
+    MT_MODE_COUNT
+} mt_mode_t;
+
+typedef enum {
+    MT_ST_IDLE = 0,
+    MT_ST_ARMED,        /* Generator/Echo waiting for paddle or MENU to start */
+    MT_ST_PLAY,         /* Playing prompt audio */
+    MT_ST_THINK,        /* Waiting for first keyed element (Echo/Learn) */
+    MT_ST_ANSWER,       /* User actively keying reply */
+    MT_ST_FEEDBACK,     /* Showing RIGHT / NOT QUITE / TIME UP + chime */
+    MT_ST_REVEAL,       /* Generator Word-by-word or Listen reveal pause */
+    MT_ST_AUTOSTOP,     /* Generator Auto-Stop: DIT=repeat, DAH=next */
+    MT_ST_PAUSED,       /* Paused (timers frozen, e.g. Action panel or user pause) */
+    MT_ST_STEP_DONE,    /* Brief celebration before advancing guided step / lesson */
+    MT_ST_SUMMARY       /* Session complete (Max words / session timer reached) */
+} mt_state_t;
+
+typedef enum {
+    MT_VERDICT_NONE = 0,
+    MT_VERDICT_RIGHT,
+    MT_VERDICT_WRONG,
+    MT_VERDICT_TIMEOUT,
+    MT_VERDICT_SKIPPED
+} mt_verdict_t;
+
+typedef enum {
+    MT_PCHK_DIT = 0,
+    MT_PCHK_SWAP_OFFER,
+    MT_PCHK_DAH,
+    MT_PCHK_SQUEEZE,
+    MT_PCHK_RELEASE,
+    MT_PCHK_OK
+} mt_pchk_stage_t;
+
+typedef struct {
+    mt_mode_t     mode;
+    mt_state_t    state;
+    mt_state_t    resume_state;
+    bool          koch_active;
+    bool          guided;
+    bool          adaptive_draw;
+    bool          sight_drill;    /* sight-reading TEXT drill: excluded from ear-mastery */
+    bool          paused_by_ui;
+
+    /* Active course state */
+    uint8_t       course_syms[MORSE_SYMBOLS];
+    uint8_t       course_len;
+    uint8_t       lesson_min;
+    uint8_t       lesson_max;
+    uint64_t      stop_mask;
+    uint8_t       lesson;         /* current lesson size (2..lesson_max) */
+    uint8_t       newest_sym;     /* newest symbol of current lesson */
+    uint8_t       preview_idx;    /* 0..course_len-1 for MT_MODE_KOCH_PREVIEW */
+
+    /* Guided Course VM state */
+    uint8_t       g_step;         /* 0..13 */
+    uint8_t       g_intro_idx;    /* char index within current lesson's newly added chars */
+    uint8_t       g_trial;        /* trial counter within guided step */
+    uint8_t       g_explore_dits;
+    uint8_t       g_explore_dahs;
+    uint8_t       g_explore_mix;
+    uint8_t       g_learn_streak; /* 0..3 consecutive right in Learn/Intro */
+
+    /* Adaptive character weights (Morserino-32 / Alt2 model) */
+    uint8_t       weight[MORSE_SYMBOLS];
+    uint64_t      unseen_mask;
+
+    /* Session speeds (session-local so adapt_speed doesn't corrupt saved prefs) */
+    uint8_t       sess_listen_wpm;
+    uint8_t       sess_pace_wpm;
+    uint8_t       sess_key_wpm;
+    uint8_t       saved_key_wpm;  /* for Echo Max Key WPM cap */
+    bool          key_wpm_capped;
+
+    /* Prompt & answer buffers */
+    uint8_t       prompt[MT_PROMPT_MAX];
+    uint8_t       prompt_len;
+    uint8_t       answer[MT_ANSWER_MAX];
+    uint8_t       answer_len;
+    uint16_t      gap8[MT_ANSWER_MAX]; /* inter-char gaps in 8ms units for split-letter join */
+    uint8_t       cur_code;
+    uint8_t       cur_depth;
+    char          cur_pat[MORSE_ELEMENTS_MAX + 2u];
+    uint32_t      last_elem_up_ms;
+    uint32_t      last_elem_down_ms;
+    uint32_t      sym_start_ms;
+    uint8_t       e_streak;
+
+    /* Session-adaptive learner spacing (in 1/16ths of a dit) */
+    uint16_t      space16;        /* intra-letter element gap (init 16 = 1.0 dit) */
+    uint16_t      char16;         /* inter-letter gap (init 48 = 3.0 dits) */
+
+    /* Straight-key adaptive timing inside trainer */
+    uint16_t      sk_dit_ms;
+    uint16_t      sk_dah_ms;
+    uint32_t      sk_down_ms;
+
+    /* Grading & feedback */
+    mt_verdict_t  verdict;
+    uint16_t      wrong_mask;
+    uint8_t       exp_sym;
+    uint8_t       got_sym;
+    bool          joined_hint;
+    bool          reveal_prompt;
+    uint8_t       attempt;        /* 0 = first try, >0 = retry */
+    uint8_t       wdbl_pass;      /* 0 = 1st play, 1 = 2nd play (Word Doubler) */
+    bool          recommend_next;
+
+    /* Generator / Session counters */
+    uint16_t      sess_done;
+    uint16_t      sess_right;
+    uint16_t      sess_errors;
+    uint16_t      gen_words_sent;
+    uint32_t      sess_start_ms;
+    uint32_t      state_end_ms;
+    uint32_t      rng;
+    bool          need_preamble;  /* send VVV <KA> once on Gen/Echo start */
+
+    /* Free keying scrolling line */
+    char          free_buf[MT_FREE_MAX + 1u];
+    uint8_t       free_len;
+
+    /* Paddle Check state */
+    mt_pchk_stage_t pchk_stage;
+    uint32_t        pchk_release_ms;
+
+    /* File player cache (loaded on demand when source == TSRC_FILE) */
+    char          file_word[16];
+    uint16_t      file_pos;
+    uint16_t      file_len;
+
+    /* Banner & hint text for UI */
+    char          step_title[22];
+    char          hint_line[26];
+    bool          dirty;
+
+    mplay_t       player;
+    cwk_state_t   keyer;
+} mtrain_t;
+
+extern mtrain_t gTrainer;
+
+/* Lifecycle */
+void     MT_Start(mtrain_t *mt, mt_mode_t mode, uint32_t seed, uint32_t now_ms);
+void     MT_Stop(mtrain_t *mt, uint32_t now_ms);
+
+/* Step trainer with raw physical paddle/PTT inputs (ZERO RF!).
+ * Returns desired local sidetone frequency in Hz (0 = silent). */
+uint16_t MT_Step(mtrain_t *mt, bool left, bool right, bool ptt,
+                 uint32_t now_us, uint32_t now_ms);
+
+/* User actions (callable from keypad or in-session Action Panel) */
+void     MT_ActionStartOrPause(mtrain_t *mt, uint32_t now_ms);
+void     MT_ActionRepeat(mtrain_t *mt, uint32_t now_ms);
+void     MT_ActionSkip(mtrain_t *mt, uint32_t now_ms);
+void     MT_ActionSubmit(mtrain_t *mt, uint32_t now_ms);
+void     MT_ActionSetUiHold(mtrain_t *mt, bool hold, uint32_t now_ms);
+void     MT_ActionAdjustWpm(mtrain_t *mt, int8_t delta);
+void     MT_ActionPreviewStep(mtrain_t *mt, int8_t delta, uint32_t now_ms);
+void     MT_ActionCyclePromptMode(mtrain_t *mt);
+void     MT_ActionSwapPaddles(mtrain_t *mt);
+bool     MT_ActionAddNextChar(mtrain_t *mt, uint32_t now_ms);
+void     MT_ActionFreeClear(mtrain_t *mt);
+void     MT_ActionFreePlayMem(mtrain_t *mt, uint8_t mem_idx, uint32_t now_ms);
+
+/* Standalone progress & stats helpers (for Progress Dashboard & Koch Lesson Picker) */
+uint8_t  MT_Popcount64(uint64_t x);
+uint8_t  MT_GetWindowPct(void);
+uint8_t  MT_GetNewestPct(void);
+bool     MT_IsPassing(bool check_newest);
+int8_t   MT_GetWeakestSymIdx(const uint8_t *course_syms, uint8_t lesson);
+bool     MT_UnlockNextLesson(void);
+void     MT_SetLesson(uint8_t new_lesson);
+void     MT_TogglePracticeSym(uint8_t sym);
+bool     MT_IsInPracticeSet(uint8_t sym);
+
+#endif

@@ -1,0 +1,35 @@
+{
+    "version": 3,
+    "configurePresets": [
+        {
+            "name": "CW",
+            "generator": "Ninja",
+            "binaryDir": "${sourceDir}/build/CW",
+            "toolchainFile": "${sourceDir}/cmake/gcc-arm-none-eabi.cmake",
+            "cacheVariables": {
+                "CMAKE_BUILD_TYPE": "Release",
+                "ENABLE_LTO": true,
+                "ENABLE_NO_HEAP": true,
+                "ENABLE_USB": true,
+                "ENABLE_SWD": true,
+                "ENABLE_SMALL_BOLD": true,
+                "ENABLE_FEAT_F4HWN": true,
+                "ENABLE_FEAT_F4HWN_CTR": true,
+                "ENABLE_FEAT_F4HWN_INV": true,
+                "ENABLE_FEAT_F4HWN_MULTIBOOT": true,
+                "ENABLE_FEAT_F4HWN_MULTIBOOT_HOT_CFG": true,
+                "ENABLE_FEAT_F4HWN_MULTIBOOT_OVERLAY": true,
+                "ENABLE_FEAT_F4HWN_FW_ASSETS": true,
+                "EDITION_STRING": "CW",
+                "VERSION_STRING": "v1.0.0",
+                "TARGET": "k1cw"
+            }
+        }
+    ],
+    "buildPresets": [
+        {
+            "name": "CW",
+            "configurePreset": "CW"
+        }
+    ]
+}
