@@ -143,7 +143,7 @@ static void draw_footer(void)
     UI_DrawHLine(0u, 48u, LCD_WIDTH, true);
 
     if (gWasFKeyPressed) {
-        GUI_DisplaySmallest("1:HUB 2:MEM 3:CH 4:PR 0:SPT", 1u, 50u, false, true);
+        GUI_DisplaySmallest("1:HB 2:MM 3:CH 4:PR 6:RT 0:SP", 1u, 50u, false, true);
         return;
     }
 
@@ -299,7 +299,7 @@ void UI_TrxRenderMemories(void)
             UI_InvertRect(1u, (uint8_t)(i * 8u), 123u, 8u);
     }
     UI_DrawScrollbar(1u, 39u, top, vis, CW_MEM_COUNT);
-    UI_DrawFooter("1-8/M:SEND", "E:BACK");
+    UI_DrawFooter("1-8/M:TX *:EDIT", "E:BACK");
 }
 
 /* ---- CW Band / Channel Picker (F+3) ------------------------------------- */

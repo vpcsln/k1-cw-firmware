@@ -55,6 +55,7 @@ void usbd_cdc_acm_bulk_out(uint8_t ep, uint32_t nbytes)
     (void)ep;
     cdc_acm_rx_buf_t *rx_buf = &client_rx_buf;
     if (nbytes && rx_buf->buf) {
+        cdc_tx_fail_run = 0u;
         const uint8_t *buf = read_buffer;
         uint32_t pointer = *rx_buf->write_pointer;
         while (nbytes) {
@@ -124,10 +125,8 @@ bool cdc_acm_is_dtr_active(void)
     return dtr_enable != 0u;
 }
 
-void cdc_acm_data_send_with_dtr(const uint8_t *buf, uint32_t size)
+static void cdc_send_blocking(const uint8_t *buf, uint32_t size, bool track_dtr)
 {
-    if (!dtr_enable || size == 0u)
-        return;
     uint32_t timeout = 400000u;
     ep_tx_busy_flag = true;
     while (usbd_ep_start_write(CDC_IN_EP, buf, size) != 0 && --timeout)
@@ -140,11 +139,25 @@ void cdc_acm_data_send_with_dtr(const uint8_t *buf, uint32_t size)
         usbd_ep_cancel_write(CDC_IN_EP);
         ep_tx_busy_flag = false;
         __set_PRIMASK(primask);
-        if (++cdc_tx_fail_run >= 3u)
+        if (track_dtr && ++cdc_tx_fail_run >= 3u)
             dtr_enable = 0u;
     } else {
         cdc_tx_fail_run = 0u;
     }
+}
+
+void cdc_acm_data_send_with_dtr(const uint8_t *buf, uint32_t size)
+{
+    if (!dtr_enable || size == 0u)
+        return;
+    cdc_send_blocking(buf, size, true);
+}
+
+void cdc_acm_data_send_reply(const uint8_t *buf, uint32_t size)
+{
+    if (size == 0u)
+        return;
+    cdc_send_blocking(buf, size, false);
 }
 
 void cdc_acm_data_send_with_dtr_async(const uint8_t *buf, uint32_t size)

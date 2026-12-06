@@ -44,7 +44,7 @@ static uint8_t view_item_count(menu_view_t v)
     switch (v) {
         case MVIEW_CATS:         return 6u;
         case MVIEW_TRAINER_HUB:  return 11u;
-        case MVIEW_TRAINER_OPTS: return 31u;
+        case MVIEW_TRAINER_OPTS: return 32u;
         case MVIEW_KEYER_AUDIO:  return 16u;
         case MVIEW_RADIO_SYS:    return 19u;
         case MVIEW_SNAPSHOTS:    return CW_SNAP_COUNT;
@@ -181,9 +181,10 @@ static void describe_item(menu_view_t view, uint8_t idx, param_desc_t *d, char *
             case 25: d->label = "Abbr Length"; d->val = tp->max_abbr_len;   d->min_v = 0; d->max_v = 5;  d->step = 1; if (tp->max_abbr_len == 0u) strcpy(val_str, "UNL"); else sprintf(val_str, "<=%u", (unsigned)(tp->max_abbr_len + 1u)); break;
             case 26: d->label = "Call Region"; d->val = tp->call_region;    d->min_v = 0; d->max_v = 7;  d->step = 1; strcpy(val_str, kRegionNames[tp->call_region % 8u]); break;
             case 27: d->label = "Session Min"; d->val = tp->session_min;    d->min_v = 0; d->max_v = 30; d->step = 1; if (tp->session_min == 0u) strcpy(val_str, "UNL"); else sprintf(val_str, "%um", (unsigned)tp->session_min); break;
-            case 28: d->label = "QSO Style";   d->val = tp->qso_style;      d->min_v = 0; d->max_v = 2;  d->step = 1; strcpy(val_str, kQsoStyle[tp->qso_style % 3u]); break;
-            case 29: d->label = "QSO Diff";    d->val = tp->qso_diff;       d->min_v = 0; d->max_v = 2;  d->step = 1; strcpy(val_str, kQsoDiff[tp->qso_diff % 3u]); break;
-            case 30: d->label = "Save Progr."; d->val = tp->save_progress;  d->min_v = 0; d->max_v = 1;  d->step = 1; strcpy(val_str, tp->save_progress ? "ON" : "GUEST"); break;
+            case 28: d->label = "File Order";  d->val = tp->randomize_file; d->min_v = 0; d->max_v = 1;  d->step = 1; strcpy(val_str, tp->randomize_file ? "RND" : "SEQ"); break;
+            case 29: d->label = "QSO Style";   d->val = tp->qso_style;      d->min_v = 0; d->max_v = 2;  d->step = 1; strcpy(val_str, kQsoStyle[tp->qso_style % 3u]); break;
+            case 30: d->label = "QSO Diff";    d->val = tp->qso_diff;       d->min_v = 0; d->max_v = 2;  d->step = 1; strcpy(val_str, kQsoDiff[tp->qso_diff % 3u]); break;
+            case 31: d->label = "Save Progr."; d->val = tp->save_progress;  d->min_v = 0; d->max_v = 1;  d->step = 1; strcpy(val_str, tp->save_progress ? "ON" : "GUEST"); break;
             default: d->label = ""; break;
         }
         return;
@@ -224,7 +225,7 @@ static void describe_item(menu_view_t view, uint8_t idx, param_desc_t *d, char *
             case 7:  d->label = "TX Timeout";  d->val = gCwCfg.tot_s;         d->min_v = 15;   d->max_v = 240;  d->step = 15; sprintf(val_str, "%us", (unsigned)gCwCfg.tot_s); break;
             case 8:  d->label = "XTAL Cal";    d->val = gCwCfg.xtal_cal;      d->min_v = -100; d->max_v = 100;  d->step = 1;  sprintf(val_str, "%+d", (int)gCwCfg.xtal_cal); break;
             case 9:  d->label = "My Callsign"; d->is_action = true; strncpy(val_str, gCwCfg.my_call, 9u); val_str[9] = '\0'; break;
-            case 10: d->label = "Edit Mem 1";  d->is_action = true; strcpy(val_str, "EDIT"); break;
+            case 10: d->label = "CW Memories"; d->is_action = true; strcpy(val_str, "M1-8"); break;
             case 11: d->label = "TX Band";     d->val = gCwCfg.tx_unlock;     d->min_v = 0;    d->max_v = 1;    d->step = 1;  strcpy(val_str, gCwCfg.tx_unlock ? "ALL" : "HAM"); break;
             case 12: d->label = "Backlight";   d->val = gCwCfg.backlight_time;d->min_v = 0;    d->max_v = 61;   d->step = 1;  if (gCwCfg.backlight_time == 0u) strcpy(val_str, "OFF"); else if (gCwCfg.backlight_time >= 61u) strcpy(val_str, "ON"); else sprintf(val_str, "%us", (unsigned)(gCwCfg.backlight_time * 5u)); break;
             case 13: d->label = "BL Bright";   d->val = gCwCfg.backlight_max; d->min_v = 1;    d->max_v = 10;   d->step = 1;  sprintf(val_str, "%u", (unsigned)gCwCfg.backlight_max); break;
@@ -273,9 +274,10 @@ static menu_action_t apply_edit_value(menu_view_t view, uint8_t idx, int32_t v)
             case 25: tp->max_abbr_len = (uint8_t)v; break;
             case 26: tp->call_region = (uint8_t)v; break;
             case 27: tp->session_min = (uint8_t)v; break;
-            case 28: tp->qso_style = (uint8_t)v; break;
-            case 29: tp->qso_diff = (uint8_t)v; break;
-            case 30: tp->save_progress = (uint8_t)v; break;
+            case 28: tp->randomize_file = (uint8_t)v; break;
+            case 29: tp->qso_style = (uint8_t)v; break;
+            case 30: tp->qso_diff = (uint8_t)v; break;
+            case 31: tp->save_progress = (uint8_t)v; break;
             default: break;
         }
     } else if (view == MVIEW_KEYER_AUDIO) {
@@ -496,15 +498,17 @@ menu_action_t UI_MenuHandleKey(KEY_Code_t key, bool long_press, uint8_t *arg_out
     if (v == MVIEW_TEXT_EDIT) {
         const uint8_t cslen = (uint8_t)strlen(kEditCharset);
         if (key == KEY_EXIT) {
+            const bool from_mem = (gMenuState.edit_mem_slot != 0xFFu);
             gMenuState.view = gMenuState.parent_view;
-            return MACT_NONE;
+            return from_mem ? MACT_RETURN_MEMORIES : MACT_NONE;
         }
         if (key == KEY_MENU) {
             /* Trim trailing spaces and save */
             size_t len = strlen(gMenuState.text_buf);
             while (len > 0u && gMenuState.text_buf[len - 1u] == ' ')
                 gMenuState.text_buf[--len] = '\0';
-            if (gMenuState.edit_mem_slot == 0xFFu) {
+            const bool from_mem = (gMenuState.edit_mem_slot != 0xFFu);
+            if (!from_mem) {
                 if (len == 0u) strcpy(gMenuState.text_buf, "N0CALL");
                 snprintf(gCwCfg.my_call, sizeof(gCwCfg.my_call), "%s", gMenuState.text_buf);
             } else {
@@ -513,7 +517,7 @@ menu_action_t UI_MenuHandleKey(KEY_Code_t key, bool long_press, uint8_t *arg_out
             (void)CW_StoreSaveSettings();
             gMenuState.view = gMenuState.parent_view;
             flash_msg("SAVED!");
-            return MACT_NONE;
+            return from_mem ? MACT_RETURN_MEMORIES : MACT_NONE;
         }
         if (key == KEY_UP || key == KEY_DOWN) {
             char cur = gMenuState.text_buf[gMenuState.text_pos];
@@ -711,7 +715,7 @@ menu_action_t UI_MenuHandleKey(KEY_Code_t key, bool long_press, uint8_t *arg_out
         }
         if (v == MVIEW_RADIO_SYS) {
             if (gMenuState.cursor == 9u)  { start_text_edit(0xFFu); return MACT_NONE; }
-            if (gMenuState.cursor == 10u) { start_text_edit(0u); return MACT_NONE; }
+            if (gMenuState.cursor == 10u) { return MACT_OPEN_MEMORIES; }
             if (gMenuState.cursor == 16u) {
                 if (gMenuState.confirm_cnt == 0u) {
                     gMenuState.confirm_cnt = 1u;

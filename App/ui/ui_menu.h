@@ -24,6 +24,7 @@ typedef enum {
     MACT_LAUNCH_QSOBOT,
     MACT_OPEN_CHANNELS,
     MACT_OPEN_MEMORIES,
+    MACT_RETURN_MEMORIES,
     MACT_RF_RECONFIG,     /* radio setting changed -> reapply RX registers */
     MACT_LCD_RECONFIG,    /* contrast/invert/backlight changed */
     MACT_SPOT_TONE        /* play brief 700 Hz reference spot tone */

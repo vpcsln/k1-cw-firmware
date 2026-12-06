@@ -399,12 +399,14 @@ static bool poll_key_event(key_fsm_t *kf, uint32_t now_ms, bool ignore_side,
 /* ---- Zero-RF Morse Trainer Session Loop --------------------------------- */
 static void run_trainer_session(mt_mode_t mode)
 {
+    const GUI_DisplayType_t return_disp = (gScreenToDisplay == DISPLAY_HUB) ? DISPLAY_HUB : DISPLAY_MENU;
     const bool use_jack = (gCwCfg.key_input == CW_KEY_JACK35 || gCwCfg.key_input == CW_KEY_BOTH);
     cw_rf_sess_t sess;
 
     memset(&gTrainerUi, 0, sizeof(gTrainerUi));
     MT_Start(&gTrainer, mode, SCHEDULER_NowMs() ^ 0x5A3C19E7u, SCHEDULER_NowMs());
     GUI_SelectNextDisplay(DISPLAY_TRAINER);
+    BACKLIGHT_TurnOn();
 
     /* HARD ZERO RF: PLL/VCO/PA/PA_ENABLE all OFF */
     CW_RF_LocalBegin(&sess, gCwCfg.sidetone_vol, use_jack);
@@ -421,6 +423,7 @@ static void run_trainer_session(mt_mode_t mode)
     uint32_t last_ui_ms   = 0u;
     uint32_t last_key_ms  = 0u;
     uint32_t last_diag_ms = 0u;
+    uint32_t last_batt_ms = 0u;
     uint16_t last_gen_cnt = 0u;
 
     UI_RenderActive();
@@ -443,6 +446,8 @@ static void run_trainer_session(mt_mode_t mode)
             gTrainerUi.live_dah = dah;
             gTrainerUi.live_ptt = ptt;
             gTrainer.dirty      = true;
+            if (left || right || ptt)
+                BACKLIGHT_TurnOn();
             /* Touching any paddle dismisses Action Panel immediately (Alt2 UX) */
             if (gTrainerUi.panel_open && (left || right || ptt)) {
                 gTrainerUi.panel_open = false;
@@ -538,6 +543,21 @@ static void run_trainer_session(mt_mode_t mode)
             }
         }
 
+        if (gNextTimeslice_500ms) {
+            gNextTimeslice_500ms = false;
+            if (gBacklightCountdown_500ms > 0u && --gBacklightCountdown_500ms == 0u)
+                BACKLIGHT_TurnOff();
+            if ((now_ms - last_batt_ms) >= 2000u) {
+                last_batt_ms = now_ms;
+                BATTERY_Sample();
+                gTrainer.dirty = true;
+            }
+            if (gLowBattery) {
+                gLowBatteryBlink = !gLowBatteryBlink;
+                gTrainer.dirty = true;
+            }
+        }
+
         if (gTrainer.dirty && (now_ms - last_ui_ms) >= 45u) {
             gTrainer.dirty = false;
             last_ui_ms     = now_ms;
@@ -548,13 +568,14 @@ static void run_trainer_session(mt_mode_t mode)
     MT_Stop(&gTrainer, SCHEDULER_NowMs());
     CW_RF_LocalEnd(&sess);
     CW_RF_ResetJackArm();
-    GUI_SelectNextDisplay(DISPLAY_MENU);
+    GUI_SelectNextDisplay(return_disp);
     radio_enter_cw_rx();
 }
 
 /* ---- Zero-RF QSO Bot Session Loop --------------------------------------- */
 static void run_qsobot_session(void)
 {
+    const GUI_DisplayType_t return_disp = (gScreenToDisplay == DISPLAY_HUB) ? DISPLAY_HUB : DISPLAY_MENU;
     const bool use_jack = (gCwCfg.key_input == CW_KEY_JACK35 || gCwCfg.key_input == CW_KEY_BOTH);
     cw_rf_sess_t sess;
     cwk_state_t  keyer;
@@ -564,6 +585,7 @@ static void run_qsobot_session(void)
               SCHEDULER_NowMs() ^ 0x91827364u, SCHEDULER_NowMs());
     gTrainerUi.qso_pat[0] = '\0';
     GUI_SelectNextDisplay(DISPLAY_QSOBOT);
+    BACKLIGHT_TurnOn();
 
     CW_RF_LocalBegin(&sess, gCwCfg.sidetone_vol, use_jack);
 
@@ -575,9 +597,10 @@ static void run_qsobot_session(void)
     };
     key_fsm_t kf = { .last = KEY_INVALID, .latched = KEY_INVALID };
     uint8_t  cur_code = 1u, cur_depth = 0u;
-    uint32_t last_up_ms = 0u, last_ui_ms = 0u, last_key_ms = 0u;
+    uint32_t last_up_ms = 0u, last_ui_ms = 0u, last_key_ms = 0u, last_batt_ms = 0u;
     uint16_t sk_dit = CWK_DitMs(gCwCfg.keyer.wpm);
     bool     word_gap_sent = true;
+    uint8_t  prev_in = 0u;
 
     UI_RenderActive();
 
@@ -586,6 +609,9 @@ static void run_qsobot_session(void)
         const uint32_t now_us = CW_RF_NowUs();
         const uint32_t now_ms = SCHEDULER_NowMs();
         const uint8_t  in     = poll_inputs_debounced(&deb, now_us);
+        if (in && !prev_in)
+            BACKLIGHT_TurnOn();
+        prev_in = in;
 
         cwk_event_t ev;
         const bool kd = CWK_Step(&keyer, (in & CW_IN_LEFT) != 0u, (in & CW_IN_RIGHT) != 0u,
@@ -633,6 +659,7 @@ static void run_qsobot_session(void)
         if ((now_ms - last_key_ms) >= 20u) {
             last_key_ms = now_ms;
             USB_ProtoService();
+            BACKLIGHT_Update();
             KEY_Code_t key;
             bool is_long;
             const bool ig_side = (gCwCfg.key_input == CW_KEY_SIDE || gCwCfg.key_input == CW_KEY_BOTH);
@@ -653,6 +680,21 @@ static void run_qsobot_session(void)
             }
         }
 
+        if (gNextTimeslice_500ms) {
+            gNextTimeslice_500ms = false;
+            if (gBacklightCountdown_500ms > 0u && --gBacklightCountdown_500ms == 0u)
+                BACKLIGHT_TurnOff();
+            if ((now_ms - last_batt_ms) >= 2000u) {
+                last_batt_ms = now_ms;
+                BATTERY_Sample();
+                gTrainerUi.qso.dirty = true;
+            }
+            if (gLowBattery) {
+                gLowBatteryBlink = !gLowBatteryBlink;
+                gTrainerUi.qso.dirty = true;
+            }
+        }
+
         if (gTrainerUi.qso.dirty && (now_ms - last_ui_ms) >= 50u) {
             gTrainerUi.qso.dirty = false;
             last_ui_ms           = now_ms;
@@ -663,7 +705,7 @@ static void run_qsobot_session(void)
     QSO_Stop(&gTrainerUi.qso);
     CW_RF_LocalEnd(&sess);
     CW_RF_ResetJackArm();
-    GUI_SelectNextDisplay(DISPLAY_MENU);
+    GUI_SelectNextDisplay(return_disp);
     radio_enter_cw_rx();
 }
 
@@ -945,9 +987,10 @@ static void handle_screen_key(KEY_Code_t key, bool is_long)
             case MACT_OPEN_STATS:     gTrainerUi.stats_page = 0u; GUI_SelectNextDisplay(DISPLAY_STATS); break;
             case MACT_LAUNCH_TRAINER: run_trainer_session((mt_mode_t)arg); break;
             case MACT_LAUNCH_QSOBOT:  run_qsobot_session(); break;
-            case MACT_OPEN_CHANNELS:  GUI_SelectNextDisplay(DISPLAY_CHANNELS); break;
-            case MACT_OPEN_MEMORIES:  GUI_SelectNextDisplay(DISPLAY_MEMORIES); break;
-            case MACT_RF_RECONFIG:    radio_enter_cw_rx(); break;
+            case MACT_OPEN_CHANNELS:   GUI_SelectNextDisplay(DISPLAY_CHANNELS); break;
+            case MACT_OPEN_MEMORIES:   GUI_SelectNextDisplay(DISPLAY_MEMORIES); break;
+            case MACT_RETURN_MEMORIES: GUI_SelectNextDisplay(DISPLAY_MEMORIES); break;
+            case MACT_RF_RECONFIG:     radio_enter_cw_rx(); break;
             case MACT_LCD_RECONFIG:
                 CW_StoreSyncDriverShim();
                 ST7565_ContrastAndInv();
@@ -981,6 +1024,9 @@ void Main(void)
     for (uint8_t i = 0u; i < 4u; i++)
         BATTERY_Sample();
 
+    /* Enable tickless backlight bring-up BEFORE multiboot selector & boot UIs */
+    gK5startup = true;
+
     BOOT_Mode_t BootMode = BOOT_GetMode();
 #ifdef ENABLE_FEAT_F4HWN_MULTIBOOT
     /* Holding MENU at power-on ALWAYS enters the protected multiboot selector
@@ -1009,7 +1055,6 @@ void Main(void)
         gDebounceCounter = 0u;
     }
 
-    gK5startup = true;
     UI_DisplayWelcome();
     BACKLIGHT_TurnOn();
 
