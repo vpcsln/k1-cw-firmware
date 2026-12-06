@@ -229,26 +229,29 @@ static bool read_ab_record(uint32_t addr_a, uint32_t addr_b, uint32_t magic,
     store_hdr_t ha, hb;
     bool va = false, vb = false;
 
+    /* Support seamless forward migration when struct grows (ha.length <= size) */
     PY25Q16_ReadBuffer(addr_a, &ha, sizeof(ha));
-    if (ha.magic == magic && ha.version == STORE_VERSION && ha.length == size) {
-        PY25Q16_ReadBuffer(addr_a + sizeof(store_hdr_t), dst, size);
-        if (CW_Crc32(dst, size) == ha.crc32)
+    if (ha.magic == magic && ha.version == STORE_VERSION && ha.length > 0u && ha.length <= size) {
+        memset(dst, 0, size);
+        PY25Q16_ReadBuffer(addr_a + sizeof(store_hdr_t), dst, ha.length);
+        if (CW_Crc32(dst, ha.length) == ha.crc32)
             va = true;
     }
 
     PY25Q16_ReadBuffer(addr_b, &hb, sizeof(hb));
-    if (hb.magic == magic && hb.version == STORE_VERSION && hb.length == size) {
+    if (hb.magic == magic && hb.version == STORE_VERSION && hb.length > 0u && hb.length <= size) {
         /* If A is valid and newer, don't overwrite dst unless B is newer */
         if (!va || hb.seq > ha.seq) {
             uint8_t verify_ok = 0u;
-            /* Read B into dst (if invalid and A was valid, reload A below) */
-            PY25Q16_ReadBuffer(addr_b + sizeof(store_hdr_t), dst, size);
-            if (CW_Crc32(dst, size) == hb.crc32)
+            memset(dst, 0, size);
+            PY25Q16_ReadBuffer(addr_b + sizeof(store_hdr_t), dst, hb.length);
+            if (CW_Crc32(dst, hb.length) == hb.crc32)
                 verify_ok = 1u;
             if (verify_ok) {
                 vb = true;
             } else if (va) {
-                PY25Q16_ReadBuffer(addr_a + sizeof(store_hdr_t), dst, size);
+                memset(dst, 0, size);
+                PY25Q16_ReadBuffer(addr_a + sizeof(store_hdr_t), dst, ha.length);
             }
         }
     }

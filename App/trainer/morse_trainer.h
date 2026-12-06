@@ -56,6 +56,17 @@ typedef enum {
     MT_PCHK_OK
 } mt_pchk_stage_t;
 
+/* Smart Coach next-step recommendation (shown on Session Summary / Milestone) */
+typedef enum {
+    MT_REC_CONTINUE = 0,  /* continue current lesson / build 50-char window */
+    MT_REC_UNLOCK_LEARN,  /* 90%+ hit -> unlock next Koch char & learn it */
+    MT_REC_GUIDED_NEXT,   /* continue straight into next Guided Course step */
+    MT_REC_DRILL_WEAK,    /* focus drill on weakest chars (<80%) */
+    MT_REC_TRY_WORDS,     /* switch to real words/abbrevs for variety */
+    MT_REC_PACE_UP,       /* bump Farnsworth pace +1 WPM */
+    MT_REC_TRY_QSO        /* full alphabet ready -> launch QSO Bot! */
+} mt_rec_kind_t;
+
 typedef struct {
     mt_mode_t     mode;
     mt_state_t    state;
@@ -80,9 +91,7 @@ typedef struct {
     uint8_t       g_step;         /* 0..13 */
     uint8_t       g_intro_idx;    /* char index within current lesson's newly added chars */
     uint8_t       g_trial;        /* trial counter within guided step */
-    uint8_t       g_explore_dits;
-    uint8_t       g_explore_dahs;
-    uint8_t       g_explore_mix;
+    uint8_t       g_explore_mask; /* bit0=DIT run, bit1=DAH run, bit2=MIX/squeeze */
     uint8_t       g_learn_streak; /* 0..3 consecutive right in Learn/Intro */
 
     /* Adaptive character weights (Morserino-32 / Alt2 model) */
@@ -99,16 +108,21 @@ typedef struct {
     /* Prompt & answer buffers */
     uint8_t       prompt[MT_PROMPT_MAX];
     uint8_t       prompt_len;
+    uint8_t       prev_prompt[MT_PROMPT_MAX];
+    uint8_t       prev_prompt_len;
     uint8_t       answer[MT_ANSWER_MAX];
     uint8_t       answer_len;
     uint16_t      gap8[MT_ANSWER_MAX]; /* inter-char gaps in 8ms units for split-letter join */
     uint8_t       cur_code;
     uint8_t       cur_depth;
+    uint8_t       cur_dahs;       /* dah count in current symbol (0 + depth>=7 => <ERR>) */
     char          cur_pat[MORSE_ELEMENTS_MAX + 2u];
     uint32_t      last_elem_up_ms;
     uint32_t      last_elem_down_ms;
     uint32_t      sym_start_ms;
+    uint32_t      erase_flash_until_ms;
     uint8_t       e_streak;
+    uint8_t       auto_save_cnt;
 
     /* Session-adaptive learner spacing (in 1/16ths of a dit) */
     uint16_t      space16;        /* intra-letter element gap (init 16 = 1.0 dit) */
@@ -158,6 +172,12 @@ typedef struct {
     char          hint_line[26];
     bool          dirty;
 
+    /* Smart Coach Summary Recommendation */
+    mt_rec_kind_t rec_kind;
+    char          rec_title[24];
+    char          rec_reason[26];
+    char          rec_btn[10];
+
     mplay_t       player;
     cwk_state_t   keyer;
 } mtrain_t;
@@ -170,8 +190,19 @@ void     MT_Stop(mtrain_t *mt, uint32_t now_ms);
 
 /* Step trainer with raw physical paddle/PTT inputs (ZERO RF!).
  * Returns desired local sidetone frequency in Hz (0 = silent). */
-uint16_t MT_Step(mtrain_t *mt, bool left, bool right, bool ptt,
-                 uint32_t now_us, uint32_t now_ms);
+uint16_t MT_StepEx(mtrain_t *mt, bool left, bool right, bool ptt,
+                   uint8_t closed_raw, uint32_t now_us, uint32_t now_ms);
+
+static inline uint16_t MT_Step(mtrain_t *mt, bool left, bool right, bool ptt,
+                               uint32_t now_us, uint32_t now_ms)
+{
+    return MT_StepEx(mt, left, right, ptt, 0u, now_us, now_ms);
+}
+
+/* Smart Coach summary recommender & executor (returns true if QSO Bot should launch) */
+void     MT_ComputeRecommendation(mtrain_t *mt);
+bool     MT_ActionApplyRec(mtrain_t *mt, uint32_t now_ms);
+void     MT_ActionFinishSummary(mtrain_t *mt, uint32_t now_ms);
 
 /* User actions (callable from keypad or in-session Action Panel) */
 void     MT_ActionStartOrPause(mtrain_t *mt, uint32_t now_ms);

@@ -59,6 +59,12 @@ typedef struct {
     uint16_t reg47_orig;
     uint16_t reg48_orig;
     uint16_t reg7d_orig;
+    /* Click-free non-blocking raised-cosine local sidetone envelope */
+    uint8_t  st_gain_max;
+    uint8_t  st_step;       /* 0..7 current envelope step */
+    bool     st_target_on;
+    uint16_t st_want_word;
+    uint32_t st_next_us;
 } cw_rf_sess_t;
 
 /* Diagnostic snapshot for Paddle Check screen */
@@ -105,7 +111,8 @@ void     CW_RF_TxEnd(cw_rf_sess_t *s);
 /* Hard zero-RF local audio session for Morse Trainer, QSO Bot, Free Keyer & Spot. */
 void     CW_RF_LocalBegin(cw_rf_sess_t *s, uint8_t sidetone_vol, bool mic_for_squeeze);
 void     CW_RF_LocalToneSet(cw_rf_sess_t *s, uint16_t hz);
-void     CW_RF_LocalSetVol(uint8_t sidetone_vol);
+void     CW_RF_LocalService(cw_rf_sess_t *s);
+void     CW_RF_LocalSetVol(cw_rf_sess_t *s, uint8_t sidetone_vol);
 void     CW_RF_LocalEnd(cw_rf_sess_t *s);
 
 /* 3.5 mm TRS 4-state paddle, SIDE1/2 squeeze, and PTT hardware readers. */

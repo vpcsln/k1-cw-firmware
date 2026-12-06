@@ -192,6 +192,13 @@ typedef struct {
     uint8_t  practice_set[CW_PRACTICE_MAX];
     uint8_t  custom_len;
     uint8_t  custom_course[MORSE_SYMBOLS];
+
+    /* Persistent Guided Course resume point & adaptive symbol weights (v2) */
+    uint8_t  guided_step[5];           /* saved GS_* step per course (0=start) */
+    uint8_t  guided_trial[5];          /* saved sub-step trial index */
+    uint8_t  guided_intro_idx[5];      /* saved char index inside multi-char intro */
+    uint8_t  sym_weight[MORSE_SYMBOLS];/* persisted adaptive weakness weights (0=default) */
+    uint8_t  last_mode;                /* last training mode run */
 } cw_progress_t;
 
 extern cw_settings_t gCwCfg;

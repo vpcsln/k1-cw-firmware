@@ -12,9 +12,9 @@
 
 | Resource | Used | Limit | Usage | Free |
 | :--- | ---: | ---: | ---: | ---: |
-| **Internal Flash** (`k1cw.image.bin`) | 77,616 B | 120,832 B (118 KiB) | 64.2% | 43,216 B |
-| **SRAM** (`.data` + `.noncacheable` + `.mb_workspace` + `.bss`) | 13,512 B | 16,384 B (16 KiB) | 82.5% | 2,872 B |
-| **Pre-overlay RAM** (`.data` + `.noncacheable`) | 404 B | 640 B (`0x280`) | 63.1% | 236 B |
+| **Internal Flash** (`k1cw.image.bin`) | 83,540 B | 120,832 B (118 KiB) | 69.1% | 37,292 B |
+| **SRAM** (`.data` + `.noncacheable` + `.mb_workspace` + `.bss`) | 13,648 B | 16,384 B (16 KiB) | 83.3% | 2,736 B |
+| **Pre-overlay RAM** (`.data` + `.noncacheable`) | 408 B | 640 B (`0x280`) | 63.8% | 232 B |
 | **External `FW_ASSETS`** (`k1cw.assets.bin`) | 9,592 B | 16,384 B (16 KiB) | 58.5% | 6,792 B |
 | **Multiboot RAM stub** (`check_mb_ramfunc`) | 888 B | Isolated | OK (83 branches checked) | — |
 
@@ -23,8 +23,9 @@
 ## Pure CW Transceiver Features
 
 - **Pure CW RX (`App/cw/cw_rf.c`)**: Zero-IF USB (`AF=5`), narrowest ~1.7 kHz IF filter (`REG_43 = 0x0058`), AFC disabled, RX AF noise gate disabled, pitch offset (400–1000 Hz), RIT (`±9.99 kHz`), selectable AGC (Auto/Fast/Slow/Manual), pure RSSI squelch, and read-only factory TX/RX calibration (`0x010000`).
-- **Clean A1A CW TX**: Raised-cosine 16-step APC setpoint keying (`~5 ms` edges), VHF VR floor guard (`>= 20`), band-aware PA gate settling (25 ms VHF / 80 ms UHF), Practice mode (`break_in = 0`, zero RF), and zero-pop `AF_ALAM` + `REG_71` sidetone.
-- **5-Mode Precision Keyer (`App/cw/cw_keyer.c`)**:
+- **Clean A1A CW TX & Click-Free Sidetone**: Raised-cosine 16-step APC setpoint keying (`~4–5 ms` edges), VHF VR floor guard (`>= 20`), band-aware PA gate settling (25 ms VHF / 80 ms UHF), Practice mode (`break_in = 0`, zero RF), and raised-cosine `BK4819 REG_70` envelope sidetone (`~2.45 ms` local / `4 ms` TX) eliminating key-click and short-touch audio artifacts.
+- **5-Mode Precision Keyer & Per-Contact Debouncer (`App/cw/cw_keyer.c`)**:
+  - Independent per-contact asymmetric Kenneth Kuhn integrator debouncer (crisp 4 ms press qualification, 6 ms release hysteresis, latched rising-edge capture so quick taps during LCD updates are never dropped, rejecting sub-4 ms paddle brushes and `REG_64` squeeze spikes).
   - `Straight` (with 10 s stuck-key cutoff)
   - `Curtis A` (Iambic A)
   - `Enhanced Curtis B` (configurable Dit% / Dah% timing — presets for **Morserino B** 75%/45% and **Classic B** 0%/0%)
@@ -42,27 +43,31 @@
 All training modes run inside a **hard zero-RF local audio session** (`CW_RF_LocalBegin`: PLL/VCO/PA off, speaker sidetone only).
 
 ### Training Modes
-1. **Guided Course (Alt2 14-Step Coach VM)**:
-   - Automatic progression from scratch: `Paddle Check -> Explore Keying -> Per-Lesson Loop (Intro 3x -> Listen 5x3 -> Sight Drill 4x5 -> Echo Warmup 10 -> Words Warmup 5 -> Master Char >=90% over 50 chars + >=80% newest) -> Post-Course Stages (Groups of 3 -> Words -> Abbreviations -> Callsigns -> Speed +1 WPM) -> Mixed Mastery`.
-2. **Koch Trainer (5 Curricula)**:
+1. **Guided Course (Alt2 14-Step Coach VM + Full Resume Persistence)**:
+   - Automatic progression from scratch: `Paddle Check -> Explore Keying (3-pill DIT/DAH/MIX checklist + scrolling decode + *:SKIP) -> Per-Lesson Loop (Intro 3x -> Listen 4x3 -> Sight Drill 3x4 -> Echo Warmup 8 -> Words/Abbrevs Warmup 5 -> Master Char >=90% over 50 chars + >=80% newest with anti-boredom 1-char/2-char/word interleaving) -> Smart Coach Milestone Summary -> Post-Course Stages (Groups of 3 -> Words -> Abbreviations -> Callsigns -> Speed +1 WPM) -> Mixed Mastery / QSO Bot`.
+   - Exact mid-session step, trial, and adaptive weakness weights persist to A/B CRC32 flash (both every 10 prompts and on exit) so quitting or powering off mid-lesson resumes seamlessly where you left off.
+2. **Smart Coach Session Summary (`MT_ST_SUMMARY`)**:
+   - Analyzes session accuracy, 50-char rolling window, newest-char mastery, weakest symbols, and Farnsworth speed gap to recommend and launch the exact best next action in one `MENU` press: **Unlock & Learn Next Char**, **Drill Weakest Chars** (auto-populates Practice Set), **Continue Guided Step**, **Try Real Words**, **Pace Up +1 WPM**, or **Launch QSO Bot**.
+3. **Koch Trainer (5 Curricula)**:
    - **Morserino-32** (51 symbols), **LCWO** (40), **CW Academy** (40, with official session stops), **LICW** (40, with Carousel 0–13 rotation), and **Custom Course**.
    - **Learn New Character** (2× large character, graphical dot-dash blocks, 3-in-a-row streak pips), **Preview / Hear Chars**, **Koch CW Generator**, and **Koch Echo Trainer**.
-3. **Echo Trainer (Standalone & Koch)**:
+4. **Echo Trainer (Standalone & Koch)**:
    - 8 prompt sources: Random (Letters / Numbers / Punctuation / Prosigns / All), **242 Morserino-32 CW Abbreviations**, **451 English Words**, **180 Continent-Weighted Callsign Prefixes**, Mixed, Custom **4 KiB File Player**, and user **Practice Set**.
    - Exact **Levenshtein DP grading** showing `EXP:R .-. GOT:K -.-` on errors.
    - **Alt2 Split-Letter Join Recovery** & session-adaptive inter-element spacing (prevents false errors from slightly hesitant keying while coaching tighter spacing).
-   - **Adaptive Weakness Weighting** (`+4` missed, `+2` neighbors, `-1` right) + **Adaptive Speed** (`±1 WPM`) + **Echo Max Key WPM** cap + `<ERR>` / `EEEE` answer reset + **Tone Shift** (`±1/2 semitone`).
-4. **CW Generator (Head-Copy & Paper-Copy)**:
+   - **Alt2 `<ERR>` / `<HH>` Morse Erase Command**: Hold `>= 7` consecutive dits (`<ERR>` shown live) in Echo/Guided/Learn to instantly delete all keyed characters and reset the answer (`ERASED! TRY AGAIN`); in Free Keying, QSO Bot, and CW TRX, `7–9` dits erases the last word and `>= 10` dits (`<CLR>`) wipes the full buffer.
+   - **Adaptive Weakness Weighting** (`+4` missed, `+2` neighbors, `-1` right, persisted across sessions) + **Adaptive Speed** (`±1 WPM`) + **Echo Max Key WPM** cap + `EEEE` answer reset + **Tone Shift** (`±1/2 semitone`).
+5. **CW Generator (Head-Copy & Paper-Copy)**:
    - ARRL Farnsworth (Listen WPM + Pace WPM) or Manual Inter-Char / Inter-Word spacing (`ICS` 3–45 dits, `IWS` 7–105 dits).
    - Display modes (`OFF`, `CHAR`, `WORD`), **Each Word 2x** (`OFF`, `2x`, `2x Less-ICS`, `2x True-WPM`), **Auto-Stop** (`DIT=Repeat`, `DAH=Next`), Max Words limit, and **Weak-Char Boost** (`3x Mod`, `8x Strong`).
-5. **QSO Bot (`App/trainer/qso_bot.c`)**:
+6. **QSO Bot (`App/trainer/qso_bot.c`)**:
    - Interactive simulated CW QSOs in **Standard**, **SOTA/POTA**, and **Contest** styles at **Easy / Normal / Fast** speeds with continent-matched DX callsigns, names, QTHs, rigs, antennas, weather, and SOTA/POTA refs.
    - Recognizes cut numbers (`5NN`) and live operator commands (`AGN`, `RPT`, `?`, `QRS`, `QRQ`).
-6. **Free Keying Practice** (scrolling 3-line decode + live DIT/DAH/PTT indicators + memory triggers) and **Hardware Paddle Check** (live DIT/DAH/PTT boxes + `REG_64` diagnostic readout).
-7. **2-Page Progress Dashboard**:
+7. **Free Keying Practice** (scrolling 3-line decode + live DIT/DAH/PTT indicators + memory triggers + 7-dit word erase / 10-dit clear) and **Hardware Paddle Check** (live DIT/DAH/PTT boxes + `REG_64` diagnostic readout).
+8. **2-Page Progress Dashboard**:
    - **Page 1**: Course lesson progress bar, 50-char rolling window, newest-char mastery, total prompts/accuracy/streak/minutes/QSOs, weakest character, and one-press `Add Next Char`.
    - **Page 2**: Per-character mastery bars (`%`, `NEW`, `LOCK`) and one-press **Practice Set (`P`)** toggling.
-8. **4 Named Snapshots** & **Guest Mode**:
+9. **4 Named Snapshots** & **Guest Mode**:
    - Save/recall 4 full trainer + keyer presets; toggle `Save Progress = OFF` for Guest mode.
 
 ---
@@ -118,7 +123,7 @@ Outputs `build/CW/k1cw.bin` (packaged firmware + assets), `build/CW/k1cw.image.b
 ```bash
 make -C tests all
 ```
-Runs all 8 host test suites (Morse tables, 5-mode keyer, RX/TX decoder, corpora, A/B CRC32 storage & failover, Echo/join/progression, QSO Bot, hierarchical menu) with `-Wall -Wextra -Werror` and renders all 20 LCD screens into `tests/screenshots/`.
+Runs all 12 host test suites (Morse tables, 5-mode keyer, RX/TX decoder, corpora, A/B CRC32 storage & failover, Echo/join/progression, QSO Bot, hierarchical menu, asymmetric debouncer & latched closures, `<ERR>` 7-dit/10-dit erase commands, Guided Explore Keying & mid-session persistence, Smart Coach recommendations) with `-Wall -Wextra -Werror` and renders all 24 LCD screens into `tests/screenshots/`.
 
 ### 3. Multiboot Slot Installation (Safe — Never Overwrites Main)
 Install `build/CW/k1cw.bin` into a user multiboot slot (e.g. Slot 1) using `k1ctl` or UV Studio:

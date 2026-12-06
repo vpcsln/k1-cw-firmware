@@ -67,6 +67,7 @@ static void tx_clear_sym(cw_dec_t *d)
 {
     d->tx_code   = 1u;
     d->tx_depth  = 0u;
+    d->tx_dahs   = 0u;
     d->tx_pat[0] = '\0';
 }
 
@@ -337,15 +338,19 @@ static void tx_commit_char(cw_dec_t *d)
 {
     if (d->tx_depth == 0u)
         return;
-    /* >= 7 consecutive dits (<ERR>) erases the previous word */
-    if (d->tx_depth >= 7u && d->tx_code == (uint8_t)(1u << 7)) {
+    /* >= 10 dits clears all TX text; >= 7 dits (<ERR>/<HH>) erases previous word */
+    if (d->tx_depth >= 10u && d->tx_dahs == 0u) {
+        d->tx_len     = 0u;
+        d->tx_text[0] = '\0';
+        d->tx_dirty   = true;
+    } else if (d->tx_depth >= 7u && d->tx_dahs == 0u) {
         tx_erase_last_word(d);
     } else {
         const uint8_t sym = (d->tx_depth <= CW_DEC_MAX_DEPTH) ? MORSE_Decode(d->tx_code) : 0u;
         buf_append_sym(d->tx_text, &d->tx_len, sym, d->serial_cb, true);
     }
     tx_clear_sym(d);
-    d->tx_dirty = true;
+    d->tx_dirty  = true;
 }
 
 void CW_DecTxElem(cw_dec_t *d, bool is_dah, uint32_t now_ms, uint16_t dit_ms)
@@ -356,16 +361,15 @@ void CW_DecTxElem(cw_dec_t *d, bool is_dah, uint32_t now_ms, uint16_t dit_ms)
         buf_append_char(d->tx_text, &d->tx_len, ' ', d->serial_cb, true);
     d->tx_gap_stage  = 0u;
     d->tx_last_up_ms = now_ms;
+    if (is_dah && d->tx_dahs < 255u)
+        d->tx_dahs++;
     if (d->tx_depth < CW_DEC_MAX_DEPTH) {
-        d->tx_pat[d->tx_depth++] = is_dah ? '-' : '.';
-        d->tx_pat[d->tx_depth]   = '\0';
+        d->tx_pat[d->tx_depth] = is_dah ? '-' : '.';
+        d->tx_pat[d->tx_depth + 1u] = '\0';
         d->tx_code = (uint8_t)((d->tx_code << 1) | (is_dah ? 1u : 0u));
-    } else {
-        /* Keep tracking all-dit streak for <ERR> */
-        if (is_dah)
-            d->tx_code = 0xFFu;
-        d->tx_depth = CW_DEC_MAX_DEPTH + 1u;
     }
+    if (d->tx_depth < 255u)
+        d->tx_depth++;
     d->tx_dirty = true;
 }
 

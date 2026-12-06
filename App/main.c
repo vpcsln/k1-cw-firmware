@@ -80,39 +80,41 @@ static void run_spot_tone(void)
     CW_RF_LocalBegin(&sess, gCwCfg.sidetone_vol, false);
     CW_RF_LocalToneSet(&sess, gCwCfg.pitch_hz);
     const uint32_t until = SCHEDULER_NowMs() + 1800u;
+    uint32_t last_chk = SCHEDULER_NowMs();
     while ((int32_t)(SCHEDULER_NowMs() - until) < 0) {
-        if (KEYBOARD_Poll() != KEY_INVALID || GPIO_IsPttPressed())
-            break;
-        SYSTEM_DelayMs(10);
+        CW_RF_LocalService(&sess);
+        if ((SCHEDULER_NowMs() - last_chk) >= 10u) {
+            last_chk = SCHEDULER_NowMs();
+            if (KEYBOARD_Poll() != KEY_INVALID || GPIO_IsPttPressed())
+                break;
+        }
     }
     CW_RF_LocalEnd(&sess);
     gTrxState.spot_active = false;
     radio_enter_cw_rx();
 }
 
-/* ---- Debounced paddle poller inside active CW TX / Trainer loops -------- */
+/* ---- Per-contact asymmetric debounced paddle poller inside CW loops ----- */
 typedef struct {
-    uint8_t  key_cfg;
-    bool     jack_armed;
-    uint8_t  cand;
-    uint8_t  stable;
-    uint32_t cand_us;
-    uint32_t last_us;
+    uint8_t   key_cfg;
+    bool      jack_armed;
+    cwk_deb_t deb;
 } deb_input_t;
+
+static void deb_input_init(deb_input_t *d, uint8_t key_cfg, bool jack_armed,
+                           uint8_t initial_raw, uint32_t now_us)
+{
+    d->key_cfg    = key_cfg;
+    d->jack_armed = jack_armed;
+    CWK_DebInit(&d->deb, initial_raw, now_us);
+}
 
 static uint8_t poll_inputs_debounced(deb_input_t *d, uint32_t now_us)
 {
-    if ((now_us - d->last_us) < 1000u)
-        return d->stable;
-    d->last_us = now_us;
+    if ((now_us - d->deb.last_us) < 1000u)
+        return d->deb.stable;
     const uint8_t raw = CW_RF_ReadInputsRaw(d->key_cfg, true, d->jack_armed);
-    if (raw != d->cand) {
-        d->cand    = raw;
-        d->cand_us = now_us;
-    } else if ((now_us - d->cand_us) >= 2700u) {
-        d->stable = raw;
-    }
-    return d->stable;
+    return CWK_DebTick(&d->deb, raw, now_us);
 }
 
 static bool tx_safety_ok(bool want_rf)
@@ -144,9 +146,10 @@ static void tx_ramp_poll_cb(void *arg)
     tx_ramp_poll_t *p = (tx_ramp_poll_t *)arg;
     const uint32_t now_us = CW_RF_NowUs();
     const uint8_t in = poll_inputs_debounced(p->deb, now_us);
+    const uint8_t cl = CWK_DebConsumeClosed(&p->deb->deb);
     cwk_event_t ev;
-    (void)CWK_Step(p->keyer, (in & CW_IN_LEFT) != 0u, (in & CW_IN_RIGHT) != 0u,
-                   (in & CW_IN_PTT) != 0u, now_us, SCHEDULER_NowMs(), &ev);
+    (void)CWK_StepEx(p->keyer, (in & CW_IN_LEFT) != 0u, (in & CW_IN_RIGHT) != 0u,
+                     (in & CW_IN_PTT) != 0u, cl, now_us, SCHEDULER_NowMs(), &ev);
 }
 
 static void run_cw_tx_session(uint8_t initial_raw)
@@ -181,14 +184,8 @@ static void run_cw_tx_session(uint8_t initial_raw)
     uint32_t last_chk_ms    = start_ms;
     const uint16_t dit_ms   = CWK_DitMs(gCwCfg.keyer.wpm);
 
-    deb_input_t deb = {
-        .key_cfg    = gCwCfg.key_input,
-        .jack_armed = use_jack,
-        .cand       = initial_raw,
-        .stable     = initial_raw,
-        .cand_us    = CW_RF_NowUs(),
-        .last_us    = CW_RF_NowUs()
-    };
+    deb_input_t deb;
+    deb_input_init(&deb, gCwCfg.key_input, use_jack, initial_raw, CW_RF_NowUs());
     tx_ramp_poll_t rp = { .deb = &deb, .keyer = &keyer };
 
     bool aborted = false;
@@ -196,6 +193,7 @@ static void run_cw_tx_session(uint8_t initial_raw)
         const uint32_t now_us = CW_RF_NowUs();
         const uint32_t now_ms = SCHEDULER_NowMs();
         const uint8_t  in     = poll_inputs_debounced(&deb, now_us);
+        const uint8_t  cl     = CWK_DebConsumeClosed(&deb.deb);
 
         CW_RF_TxService(&sess);
 
@@ -222,8 +220,8 @@ static void run_cw_tx_session(uint8_t initial_raw)
         }
 
         cwk_event_t ev;
-        const bool kd = CWK_Step(&keyer, (in & CW_IN_LEFT) != 0u, (in & CW_IN_RIGHT) != 0u,
-                                 (in & CW_IN_PTT) != 0u, now_us, now_ms, &ev);
+        const bool kd = CWK_StepEx(&keyer, (in & CW_IN_LEFT) != 0u, (in & CW_IN_RIGHT) != 0u,
+                                   (in & CW_IN_PTT) != 0u, cl, now_us, now_ms, &ev);
         CW_RF_TxKeySet(&sess, kd, tx_ramp_poll_cb, &rp);
 
         if (ev.type == CWK_EV_DIT) {
@@ -396,6 +394,8 @@ static bool poll_key_event(key_fsm_t *kf, uint32_t now_ms, bool ignore_side,
     return false;
 }
 
+static void run_qsobot_session(void);
+
 /* ---- Zero-RF Morse Trainer Session Loop --------------------------------- */
 static void run_trainer_session(mt_mode_t mode)
 {
@@ -411,14 +411,8 @@ static void run_trainer_session(mt_mode_t mode)
     /* HARD ZERO RF: PLL/VCO/PA/PA_ENABLE all OFF */
     CW_RF_LocalBegin(&sess, gCwCfg.sidetone_vol, use_jack);
 
-    deb_input_t deb = {
-        .key_cfg    = gCwCfg.key_input,
-        .jack_armed = use_jack,
-        .cand       = 0u,
-        .stable     = 0u,
-        .cand_us    = CW_RF_NowUs(),
-        .last_us    = CW_RF_NowUs()
-    };
+    deb_input_t deb;
+    deb_input_init(&deb, gCwCfg.key_input, use_jack, 0u, CW_RF_NowUs());
     key_fsm_t kf = { .last = KEY_INVALID, .latched = KEY_INVALID };
     uint32_t last_ui_ms   = 0u;
     uint32_t last_key_ms  = 0u;
@@ -428,11 +422,13 @@ static void run_trainer_session(mt_mode_t mode)
 
     UI_RenderActive();
 
-    bool running = true;
+    bool running    = true;
+    bool launch_qso = false;
     while (running) {
         const uint32_t now_us = CW_RF_NowUs();
         const uint32_t now_ms = SCHEDULER_NowMs();
         const uint8_t  in     = poll_inputs_debounced(&deb, now_us);
+        const uint8_t  cl     = CWK_DebConsumeClosed(&deb.deb);
 
         const bool left = (in & CW_IN_LEFT)  != 0u;
         const bool right= (in & CW_IN_RIGHT) != 0u;
@@ -455,7 +451,9 @@ static void run_trainer_session(mt_mode_t mode)
             }
         }
 
-        if (mode == MT_MODE_PADDLE && (now_ms - last_diag_ms) >= 120u) {
+        if ((gTrainer.mode == MT_MODE_PADDLE || (gTrainer.guided && gTrainer.g_step == 0u)) &&
+            (now_ms - last_diag_ms) >= 120u)
+        {
             last_diag_ms = now_ms;
             CW_RF_ReadDiag(true, &gTrainerUi.hw_diag);
             gTrainer.dirty = true;
@@ -470,8 +468,9 @@ static void run_trainer_session(mt_mode_t mode)
             gTrainerUi.prev_word[o] = '\0';
         }
 
-        const uint16_t hz = MT_Step(&gTrainer, left, right, ptt, now_us, now_ms);
+        const uint16_t hz = MT_StepEx(&gTrainer, left, right, ptt, cl, now_us, now_ms);
         CW_RF_LocalToneSet(&sess, hz);
+        CW_RF_LocalService(&sess);
 
         if ((now_ms - last_key_ms) >= 20u) {
             last_key_ms = now_ms;
@@ -502,18 +501,27 @@ static void run_trainer_session(mt_mode_t mode)
                             case TACT_PROMPT_MODE: MT_ActionCyclePromptMode(&gTrainer); break;
                             case TACT_ADD_CHAR:    (void)MT_ActionAddNextChar(&gTrainer, now_ms); break;
                             case TACT_SWAP_PADDLE: MT_ActionSwapPaddles(&gTrainer); break;
+                            case TACT_SUMMARY:     MT_ActionFinishSummary(&gTrainer, now_ms); break;
                             case TACT_END_SESSION: running = false; break;
                             default: break;
                         }
                     }
                     gTrainer.dirty = true;
                 } else {
+                    const mt_mode_t cur_m = gTrainer.mode;
                     if (key == KEY_EXIT) {
                         running = false;
                     } else if (key == KEY_MENU) {
-                        if (mode == MT_MODE_PADDLE) {
+                        if (cur_m == MT_MODE_PADDLE ||
+                            (gTrainer.guided && gTrainer.g_step == 0u && gTrainer.state != MT_ST_STEP_DONE))
+                        {
                             MT_ActionSwapPaddles(&gTrainer);
-                        } else if (gTrainer.state == MT_ST_ARMED || gTrainer.state == MT_ST_SUMMARY) {
+                        } else if (gTrainer.state == MT_ST_SUMMARY) {
+                            if (MT_ActionApplyRec(&gTrainer, now_ms)) {
+                                launch_qso = true;
+                                running    = false;
+                            }
+                        } else if (gTrainer.state == MT_ST_ARMED) {
                             MT_ActionStartOrPause(&gTrainer, now_ms);
                         } else {
                             MT_ActionSetUiHold(&gTrainer, true, now_ms);
@@ -521,21 +529,27 @@ static void run_trainer_session(mt_mode_t mode)
                             gTrainerUi.panel_open = true;
                         }
                     } else if (key == KEY_UP) {
-                        if (mode == MT_MODE_KOCH_PREVIEW) MT_ActionPreviewStep(&gTrainer, 1, now_ms);
-                        else                              MT_ActionAdjustWpm(&gTrainer, 1);
+                        if (cur_m == MT_MODE_KOCH_PREVIEW) MT_ActionPreviewStep(&gTrainer, 1, now_ms);
+                        else                               MT_ActionAdjustWpm(&gTrainer, 1);
                     } else if (key == KEY_DOWN) {
-                        if (mode == MT_MODE_KOCH_PREVIEW) MT_ActionPreviewStep(&gTrainer, -1, now_ms);
-                        else                              MT_ActionAdjustWpm(&gTrainer, -1);
+                        if (cur_m == MT_MODE_KOCH_PREVIEW) MT_ActionPreviewStep(&gTrainer, -1, now_ms);
+                        else                               MT_ActionAdjustWpm(&gTrainer, -1);
                     } else if (key == KEY_STAR) {
-                        if (mode == MT_MODE_FREE)         MT_ActionFreeClear(&gTrainer);
-                        else if (mode == MT_MODE_PADDLE)  running = false;
-                        else if (mode == MT_MODE_GEN || mode == MT_MODE_KOCH_GEN)
+                        if (gTrainer.state == MT_ST_SUMMARY)
+                            MT_ActionStartOrPause(&gTrainer, now_ms);
+                        else if (cur_m == MT_MODE_FREE)
+                            MT_ActionFreeClear(&gTrainer);
+                        else if (cur_m == MT_MODE_PADDLE)
+                            running = false;
+                        else if (gTrainer.guided && (gTrainer.g_step == 0u || gTrainer.g_step == 1u))
+                            MT_ActionSkip(&gTrainer, now_ms);
+                        else if (cur_m == MT_MODE_GEN || cur_m == MT_MODE_KOCH_GEN)
                             MT_ActionStartOrPause(&gTrainer, now_ms);
                         else
                             MT_ActionRepeat(&gTrainer, now_ms);
                     } else if (key == KEY_0) {
                         MT_ActionCyclePromptMode(&gTrainer);
-                    } else if (mode == MT_MODE_FREE && key >= KEY_1 && key <= KEY_8) {
+                    } else if (cur_m == MT_MODE_FREE && key >= KEY_1 && key <= KEY_8) {
                         MT_ActionFreePlayMem(&gTrainer, (uint8_t)(key - KEY_1), now_ms);
                     }
                     gTrainer.dirty = true;
@@ -569,6 +583,10 @@ static void run_trainer_session(mt_mode_t mode)
     CW_RF_LocalEnd(&sess);
     CW_RF_ResetJackArm();
     GUI_SelectNextDisplay(return_disp);
+    if (launch_qso) {
+        run_qsobot_session();
+        return;
+    }
     radio_enter_cw_rx();
 }
 
@@ -589,14 +607,10 @@ static void run_qsobot_session(void)
 
     CW_RF_LocalBegin(&sess, gCwCfg.sidetone_vol, use_jack);
 
-    deb_input_t deb = {
-        .key_cfg    = gCwCfg.key_input,
-        .jack_armed = use_jack,
-        .cand_us    = CW_RF_NowUs(),
-        .last_us    = CW_RF_NowUs()
-    };
+    deb_input_t deb;
+    deb_input_init(&deb, gCwCfg.key_input, use_jack, 0u, CW_RF_NowUs());
     key_fsm_t kf = { .last = KEY_INVALID, .latched = KEY_INVALID };
-    uint8_t  cur_code = 1u, cur_depth = 0u;
+    uint8_t  cur_code = 1u, cur_depth = 0u, cur_dahs = 0u;
     uint32_t last_up_ms = 0u, last_ui_ms = 0u, last_key_ms = 0u, last_batt_ms = 0u;
     uint16_t sk_dit = CWK_DitMs(gCwCfg.keyer.wpm);
     bool     word_gap_sent = true;
@@ -609,13 +623,14 @@ static void run_qsobot_session(void)
         const uint32_t now_us = CW_RF_NowUs();
         const uint32_t now_ms = SCHEDULER_NowMs();
         const uint8_t  in     = poll_inputs_debounced(&deb, now_us);
+        const uint8_t  cl     = CWK_DebConsumeClosed(&deb.deb);
         if (in && !prev_in)
             BACKLIGHT_TurnOn();
         prev_in = in;
 
         cwk_event_t ev;
-        const bool kd = CWK_Step(&keyer, (in & CW_IN_LEFT) != 0u, (in & CW_IN_RIGHT) != 0u,
-                                 (in & CW_IN_PTT) != 0u, now_us, now_ms, &ev);
+        const bool kd = CWK_StepEx(&keyer, (in & CW_IN_LEFT) != 0u, (in & CW_IN_RIGHT) != 0u,
+                                   (in & CW_IN_PTT) != 0u, cl, now_us, now_ms, &ev);
 
         if (ev.type == CWK_EV_DIT || ev.type == CWK_EV_DAH ||
             (ev.type == CWK_EV_STRAIGHT_UP && ev.mark_ms >= 15u))
@@ -624,13 +639,16 @@ static void run_qsobot_session(void)
                                 (ev.type == CWK_EV_STRAIGHT_UP && ev.mark_ms >= (uint32_t)sk_dit * 2u);
             last_up_ms    = now_ms;
             word_gap_sent = false;
+            if (is_dah && cur_dahs < 255u) cur_dahs++;
             if (cur_depth < MORSE_ELEMENTS_MAX) {
-                gTrainerUi.qso_pat[cur_depth++] = is_dah ? '-' : '.';
-                gTrainerUi.qso_pat[cur_depth]   = '\0';
+                gTrainerUi.qso_pat[cur_depth]      = is_dah ? '-' : '.';
+                gTrainerUi.qso_pat[cur_depth + 1u] = '\0';
                 cur_code = (uint8_t)((cur_code << 1) | (is_dah ? 1u : 0u));
-            } else {
-                if (is_dah) cur_code = 0xFFu;
-                cur_depth = MORSE_ELEMENTS_MAX + 1u;
+            }
+            if (cur_depth < 255u) cur_depth++;
+            if (cur_dahs == 0u) {
+                if (cur_depth >= 10u)     strcpy(gTrainerUi.qso_pat, "<CLR>");
+                else if (cur_depth >= 7u) strcpy(gTrainerUi.qso_pat, "<ERR>");
             }
             gTrainerUi.qso.dirty = true;
         }
@@ -639,12 +657,20 @@ static void run_qsobot_session(void)
             const uint32_t dit = CWK_DitMs(gCwCfg.keyer.wpm);
             const uint32_t gap = now_ms - last_up_ms;
             if (cur_depth > 0u && gap >= (dit * 24u) / 10u) {
-                const uint8_t sym = (cur_depth >= 7u && cur_code == (uint8_t)(1u << 7))
-                                  ? MORSE_ERASE
-                                  : ((cur_depth <= MORSE_ELEMENTS_MAX) ? MORSE_Decode(cur_code) : 0u);
-                if (sym) QSO_OnUserSym(&gTrainerUi.qso, sym, now_ms);
+                if (cur_depth >= 10u && cur_dahs == 0u) {
+                    gTrainerUi.qso.user_len    = 0u;
+                    gTrainerUi.qso.user_buf[0] = '\0';
+                    gTrainerUi.qso.user_keying = false;
+                    gTrainerUi.qso.dirty       = true;
+                } else {
+                    const uint8_t sym = (cur_depth >= 7u && cur_dahs == 0u)
+                                      ? MORSE_ERASE
+                                      : ((cur_depth <= MORSE_ELEMENTS_MAX) ? MORSE_Decode(cur_code) : 0u);
+                    if (sym) QSO_OnUserSym(&gTrainerUi.qso, sym, now_ms);
+                }
                 cur_code  = 1u;
                 cur_depth = 0u;
+                cur_dahs  = 0u;
                 gTrainerUi.qso_pat[0] = '\0';
             } else if (!word_gap_sent && gap >= dit * 6u) {
                 word_gap_sent = true;
@@ -655,6 +681,7 @@ static void run_qsobot_session(void)
         const uint16_t bot_hz = QSO_Step(&gTrainerUi.qso, now_ms, kd);
         const uint16_t out_hz = kd ? MPLAY_ApplyToneShift(gCwCfg.pitch_hz, gCwCfg.tone_shift) : bot_hz;
         CW_RF_LocalToneSet(&sess, out_hz);
+        CW_RF_LocalService(&sess);
 
         if ((now_ms - last_key_ms) >= 20u) {
             last_key_ms = now_ms;

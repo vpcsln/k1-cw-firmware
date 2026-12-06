@@ -217,9 +217,10 @@ int main(void)
 
     /* 20. Guided Course Active (Master Char with Progress Bar) */
     gCwProg.lesson[0] = 6u;
+    gCwProg.once      = CW_ONCE_PADDLE | CW_ONCE_EXPLORE;
     MT_Start(&gTrainer, MT_MODE_GUIDED, 7u, 7000u);
     gTrainer.g_step = 7u; /* GS_MASTER_CHAR */
-    strcpy(gTrainer.step_title, "L6 MASTER 90%");
+    strcpy(gTrainer.step_title, "MASTER L6 92%");
     gTrainer.prompt[0] = 'S'; gTrainer.prompt[1] = 'K'; gTrainer.prompt[2] = 'M';
     gTrainer.prompt_len = 3u;
     gTrainer.answer[0] = 'S'; gTrainer.answer[1] = 'K'; gTrainer.answer_len = 2u;
@@ -231,6 +232,61 @@ int main(void)
     gTrainerUi.live_dah = true;
     gScreenToDisplay = DISPLAY_TRAINER;
     snap("20_guided_course");
+
+    /* 21. Guided Explore Keying (3 Progress Pills + Scrolling Tail + Live Pattern) */
+    gCwProg.once = CW_ONCE_PADDLE;
+    MT_Start(&gTrainer, MT_MODE_GUIDED, 8u, 8000u);
+    gTrainer.g_step         = 1u; /* GS_EXPLORE */
+    gTrainer.g_explore_mask = 1u; /* DIT OK */
+    strcpy(gTrainer.step_title, "EXPLORE KEYING");
+    strcpy(gTrainer.hint_line,  "HOLD DAH (RIGHT)...");
+    strcpy(gTrainer.free_buf, "EEE S H I E S T M O K R S ");
+    gTrainer.free_len   = (uint8_t)strlen(gTrainer.free_buf);
+    strcpy(gTrainer.cur_pat, "--");
+    gTrainer.cur_depth  = 2u;
+    gTrainer.state      = MT_ST_THINK;
+    gTrainerUi.live_dit = false;
+    gTrainerUi.live_dah = true;
+    snap("21_explore_keying");
+
+    /* 22. Smart Coach Summary (Unlock Next Char Recommendation - Zero Collision!) */
+    gCwProg.lesson[0]  = 14u;
+    gCwProg.win_n      = 50u;
+    gCwProg.win        = 0x0003FFFFFFFFFFEFull; /* 46/50 = 92% */
+    gCwProg.newest_n   = 20u;
+    gCwProg.newest_win = 0x000FFFFDu;           /* 19/20 = 95% */
+    MT_Start(&gTrainer, MT_MODE_KOCH_ECHO, 9u, 9000u);
+    gTrainer.sess_done  = 20u;
+    gTrainer.sess_right = 19u;
+    MT_ActionFinishSummary(&gTrainer, 9500u);
+    strcpy(gTrainer.step_title, "SESSION COMPLETE");
+    snap("22_coach_summary_unlock");
+
+    /* 23. Smart Coach Summary (Weak Character Drill Recommendation) */
+    gCwProg.win_n = 28u;
+    gCwProg.tries[MORSE_Index('K')] = 20u;
+    gCwProg.right[MORSE_Index('K')] = 13u; /* 65% */
+    gCwProg.tries[MORSE_Index('R')] = 20u;
+    gCwProg.right[MORSE_Index('R')] = 14u; /* 70% */
+    MT_Start(&gTrainer, MT_MODE_KOCH_ECHO, 10u, 10000u);
+    gTrainer.sess_done  = 16u;
+    gTrainer.sess_right = 12u;
+    MT_ActionFinishSummary(&gTrainer, 10500u);
+    snap("23_coach_summary_weak");
+
+    /* 24. Echo Trainer <ERR> 7-Dit Delete-All Feedback Banner */
+    gCwCfg.train.source = TSRC_RANDOM;
+    MT_Start(&gTrainer, MT_MODE_KOCH_ECHO, 11u, 11000u);
+    MT_ActionStartOrPause(&gTrainer, 11000u);
+    gTrainer.prompt[0] = 'K'; gTrainer.prompt[1] = 'M'; gTrainer.prompt[2] = 'R';
+    gTrainer.prompt_len = 3u;
+    gTrainer.answer_len = 0u;
+    gTrainer.state      = MT_ST_THINK;
+    gTrainer.reveal_prompt = false;
+    gTrainer.erase_flash_until_ms = 12000u;
+    gTrainerUi.live_dit = false;
+    gTrainerUi.live_dah = false;
+    snap("24_echo_erased");
 
     return 0;
 }

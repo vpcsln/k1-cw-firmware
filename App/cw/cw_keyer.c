@@ -88,8 +88,61 @@ static void start_elem(cwk_state_t *s, uint8_t elem, uint32_t now_us, uint32_t n
         s->mem_mask = 0u;
 }
 
-bool CWK_Step(cwk_state_t *s, bool left, bool right, bool ptt,
-              uint32_t now_us, uint32_t now_ms, cwk_event_t *ev_out)
+/* ---- Per-Contact Asymmetric Integrator Debouncer ------------------------ */
+#define CWK_DEB_MAX      6u  /* 6 ms release hysteresis */
+#define CWK_DEB_PRESS    4u  /* 4 ms crisp press qualification */
+
+void CWK_DebInit(cwk_deb_t *d, uint8_t initial_raw, uint32_t now_us)
+{
+    memset(d, 0, sizeof(*d));
+    d->stable  = (uint8_t)(initial_raw & 0x07u);
+    d->last_us = now_us;
+    for (uint8_t i = 0u; i < 3u; i++) {
+        if ((d->stable >> i) & 1u)
+            d->cnt[i] = CWK_DEB_MAX;
+    }
+}
+
+uint8_t CWK_DebTick(cwk_deb_t *d, uint8_t raw, uint32_t now_us)
+{
+    if ((now_us - d->last_us) < 1000u)
+        return d->stable;
+    d->last_us = now_us;
+
+    uint8_t rose = 0u;
+    for (uint8_t i = 0u; i < 3u; i++) {
+        const uint8_t bit = (uint8_t)(1u << i);
+        if (raw & bit) {
+            if (d->cnt[i] < CWK_DEB_MAX)
+                d->cnt[i]++;
+            if (!(d->stable & bit) && d->cnt[i] >= CWK_DEB_PRESS) {
+                d->stable |= bit;
+                d->cnt[i]  = CWK_DEB_MAX; /* snap to full hysteresis once latched */
+                d->closed |= bit;
+                rose      |= bit;
+            }
+        } else {
+            if (d->cnt[i] > 0u)
+                d->cnt[i]--;
+            if ((d->stable & bit) && d->cnt[i] == 0u)
+                d->stable &= (uint8_t)~bit;
+        }
+    }
+    /* Same-ms squeeze: DAH counts as later so squeeze from rest begins with DIT */
+    if (rose & 0x02u)      d->last_closed = 2u;
+    else if (rose & 0x01u) d->last_closed = 1u;
+    return d->stable;
+}
+
+uint8_t CWK_DebConsumeClosed(cwk_deb_t *d)
+{
+    const uint8_t c = d->closed;
+    d->closed = 0u;
+    return c;
+}
+
+bool CWK_StepEx(cwk_state_t *s, bool left, bool right, bool ptt,
+                uint8_t closed_raw, uint32_t now_us, uint32_t now_ms, cwk_event_t *ev_out)
 {
     if (ev_out) {
         ev_out->type    = CWK_EV_NONE;
@@ -99,13 +152,15 @@ bool CWK_Step(cwk_state_t *s, bool left, bool right, bool ptt,
 
     bool dit = s->cfg.swap ? right : left;
     bool dah = s->cfg.swap ? left  : right;
+    bool dit_closed = s->cfg.swap ? ((closed_raw & 0x02u) != 0u) : ((closed_raw & 0x01u) != 0u);
+    bool dah_closed = s->cfg.swap ? ((closed_raw & 0x01u) != 0u) : ((closed_raw & 0x02u) != 0u);
 
     /* Non-Squeeze single-lever filter: mask second lever while first is held. */
     if (s->cfg.mode == CWK_NONSQUEEZE) {
         if (dit && dah) {
-            if (s->nonsq_hold == 1u)      dah = false;
-            else if (s->nonsq_hold == 2u) dit = false;
-            else                          dah = false; /* simultaneous -> dit */
+            if (s->nonsq_hold == 1u)      { dah = false; dah_closed = false; }
+            else if (s->nonsq_hold == 2u) { dit = false; dit_closed = false; }
+            else                          { dah = false; dah_closed = false; }
         } else if (dit) {
             s->nonsq_hold = 1u;
         } else if (dah) {
@@ -116,8 +171,17 @@ bool CWK_Step(cwk_state_t *s, bool left, bool right, bool ptt,
     }
 
     const uint8_t raw = (uint8_t)((dit ? 1u : 0u) | (dah ? 2u : 0u));
-    const uint8_t rising  = (uint8_t)(raw & (uint8_t)~s->prev_raw);
+    const uint8_t rising  = (uint8_t)((raw & (uint8_t)~s->prev_raw) |
+                                      (dit_closed ? 1u : 0u) | (dah_closed ? 2u : 0u));
     const uint8_t falling = (uint8_t)(s->prev_raw & (uint8_t)~raw);
+
+    /* Track first-engaged lever for simultaneous start / ACS */
+    if (raw == 1u || raw == 2u) {
+        s->first_elem = raw;
+    } else if (raw == 3u) {
+        if (s->prev_raw == 1u || s->prev_raw == 2u) s->first_elem = s->prev_raw;
+        else if (s->prev_raw == 0u)                 s->first_elem = 1u;
+    }
 
     /* Track Ultimatic rising edges & 5 ms opening chatter guard. */
     if (falling & 1u) s->chatter_until_us[0] = now_us + CWK_CHATTER_US;
@@ -168,12 +232,15 @@ bool CWK_Step(cwk_state_t *s, bool left, bool right, bool ptt,
             }
             return true;
         }
-        if (!s->straight_cutoff && (dit || dah)) {
+        if (!s->straight_cutoff && (dit || dah || dit_closed || dah_closed)) {
             uint8_t first = 0u;
-            if (dit && dah)
-                first = (s->cfg.mode == CWK_ULTIMATIC && s->last_closed == 2u) ? 2u : 1u;
+            const bool want_dit = dit || dit_closed;
+            const bool want_dah = dah || dah_closed;
+            if (want_dit && want_dah)
+                first = (s->cfg.mode == CWK_ULTIMATIC && s->last_closed == 2u) ? 2u
+                      : (s->first_elem == 2u ? 2u : 1u);
             else
-                first = dit ? 1u : 2u;
+                first = want_dit ? 1u : 2u;
             s->first_elem = first;
             start_elem(s, first, now_us, now_ms);
             return true;
@@ -190,8 +257,8 @@ bool CWK_Step(cwk_state_t *s, bool left, bool right, bool ptt,
         if (s->cfg.mode == CWK_IAMBIC_B) {
             const uint32_t thr = (s->cur_elem == 2u) ? s->curtis_dah_us : s->curtis_dit_us;
             if (elapsed >= thr) {
-                if (s->cur_elem == 1u && dah) s->mem_mask |= 2u;
-                if (s->cur_elem == 2u && dit) s->mem_mask |= 1u;
+                if (s->cur_elem == 1u && (dah || dah_closed)) s->mem_mask |= 2u;
+                if (s->cur_elem == 2u && (dit || dit_closed)) s->mem_mask |= 1u;
             }
         } else if (s->cfg.mode == CWK_ULTIMATIC) {
             if (s->cur_elem == 1u && dah_rise) s->mem_mask |= 2u;
@@ -220,8 +287,8 @@ bool CWK_Step(cwk_state_t *s, bool left, bool right, bool ptt,
 
         /* Latch opposite paddle throughout gap; same paddle only after latency window */
         if (s->cfg.mode == CWK_IAMBIC_A || s->cfg.mode == CWK_IAMBIC_B) {
-            if (opp == 2u && dah) s->mem_mask |= 2u;
-            if (opp == 1u && dit) s->mem_mask |= 1u;
+            if (opp == 2u && (dah || dah_closed)) s->mem_mask |= 2u;
+            if (opp == 1u && (dit || dit_closed)) s->mem_mask |= 1u;
             if (elapsed >= s->latency_us) {
                 if (s->cur_elem == 1u && dit_rise) s->mem_mask |= 1u;
                 if (s->cur_elem == 2u && dah_rise) s->mem_mask |= 2u;
@@ -294,8 +361,8 @@ bool CWK_Step(cwk_state_t *s, bool left, bool right, bool ptt,
 
     /* CWK_PH_ACS: enforce minimum inter-character gap while buffering early presses */
     s->last_activity_ms = now_ms;
-    if (dit) s->mem_mask |= 1u;
-    if (dah) s->mem_mask |= 2u;
+    if (dit || dit_closed) s->mem_mask |= 1u;
+    if (dah || dah_closed) s->mem_mask |= 2u;
     if ((now_us - s->phase_start_us) >= s->phase_dur_us) {
         uint8_t next = 0u;
         if ((s->mem_mask & 1u) && (s->mem_mask & 2u))

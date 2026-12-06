@@ -40,6 +40,7 @@ typedef struct {
     uint32_t tx_last_up_ms;
     uint8_t  tx_code;
     uint8_t  tx_depth;
+    uint8_t  tx_dahs;
     uint8_t  tx_gap_stage;
     char     tx_pat[CW_DEC_MAX_DEPTH + 2u];
     char     tx_text[CW_DEC_BUF_CHARS + 1u];
