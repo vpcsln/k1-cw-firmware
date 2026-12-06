@@ -72,7 +72,7 @@ static void send_bin_reply(const void *payload, uint16_t len)
         frame[4u + i] ^= kObf[i & 15u];
     frame[6u + len] = 0xDCu;
     frame[7u + len] = 0xBAu;
-    VCP_Send(frame, (uint32_t)(len + 8u));
+    VCP_SendReply(frame, (uint32_t)(len + 8u));
 }
 
 static uint32_t rd_u32(const uint8_t *p)
@@ -281,7 +281,7 @@ static void handle_bin_command(const uint8_t *buf, uint16_t total_len)
 
 static void send_str(const char *s)
 {
-    VCP_Send(s, (uint32_t)strlen(s));
+    VCP_SendReply(s, (uint32_t)strlen(s));
 }
 
 /* ---- Kenwood TS-480 CW CAT & K1-CW ASCII Utility Commands --------------- */
@@ -419,6 +419,7 @@ static void feed_byte(uint8_t b)
         }
     } else if (s_bin_state == 1u) {
         if (b == 0xCDu) { s_bin_state = 2u; return; }
+        if (b == 0xABu) return;
         s_bin_state = 0u;
     } else if (s_bin_state == 2u) {
         s_bin_len   = b;

@@ -40,6 +40,13 @@ void VCP_Send(const void *buf, uint32_t len)
     cdc_acm_data_send_with_dtr((const uint8_t *)buf, len);
 }
 
+void VCP_SendReply(const void *buf, uint32_t len)
+{
+    if (len == 0u || !buf)
+        return;
+    cdc_acm_data_send_reply((const uint8_t *)buf, len);
+}
+
 bool VCP_IsConnected(void)
 {
     return cdc_acm_is_dtr_active();

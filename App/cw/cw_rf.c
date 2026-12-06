@@ -13,6 +13,7 @@
 #include "driver/system.h"
 #include "helper/battery.h"
 #include "misc.h"
+#include "scheduler.h"
 #include "settings.h"
 
 /* ---- Hardware timing & BK4829 constants (verified on UV-K1 + tinySA) ---- */
@@ -56,6 +57,9 @@ static uint8_t  s_idle_cand;
 static uint8_t  s_idle_hits;
 static uint16_t s_last_reg64;
 static bool     s_rx_speaker_on;
+static uint8_t  s_rx_dac_gain = 15u;
+static uint8_t  s_sq_open_thr = 95u;
+static uint8_t  s_sq_close_thr = 89u;
 static uint8_t  s_last_agc = 0xFFu;
 
 /* ---- 48 MHz SysTick cycle accumulator ----------------------------------- */
@@ -76,7 +80,18 @@ uint32_t CW_RF_CycNow(void)
 
 uint32_t CW_RF_NowUs(void)
 {
-    return CW_RF_CycNow() / CW_CYC_PER_US;
+    uint32_t t1, t2, sv;
+    do {
+        t1 = SCHEDULER_GetTick10ms();
+        sv = SysTick->VAL;
+        t2 = SCHEDULER_GetTick10ms();
+    } while (t1 != t2);
+
+    const uint32_t load = SysTick->LOAD + 1u;
+    uint32_t sub = (load - sv) / CW_CYC_PER_US;
+    if (sub >= 10000u)
+        sub = 9999u;
+    return t1 * 10000u + sub;
 }
 
 void CW_RF_DelayUs(uint32_t us)
@@ -329,7 +344,7 @@ static void speaker_fade_in(void)
 {
     const uint16_t r48    = BK4819_ReadRegister(BK4819_REG_48);
     const uint16_t base   = r48 & 0xFFF0u;
-    const uint8_t  target = (uint8_t)(r48 & 0x000Fu);
+    const uint8_t  target = s_rx_dac_gain ? s_rx_dac_gain : 15u;
     BK4819_WriteRegister(BK4819_REG_48, base);
     SYSTEM_DelayMs(20);
     AUDIO_AudioPathOn();
@@ -415,15 +430,26 @@ void CW_RF_EnterRx(uint32_t freq_10hz, int16_t rit_10hz, uint16_t pitch_hz,
     BK4819_SetAF(BK4819_AF_BASEBAND2); /* AF=5 USB baseband */
     BK4819_SetRxAudioGain();
     const uint16_t r48 = BK4819_ReadRegister(BK4819_REG_48);
-    BK4819_WriteRegister(BK4819_REG_48, (uint16_t)((r48 & 0xFFF0u) | 0x000Fu));
+    s_rx_dac_gain = 15u;
+    BK4819_WriteRegister(BK4819_REG_48, (uint16_t)((r48 & 0xFFF0u) | s_rx_dac_gain));
 
-    /* Pure RSSI squelch (noise & glitch gates disabled) */
+    /* Pure RSSI squelch (noise & glitch gates disabled) using UV-K1 factory cal */
     uint8_t open_rssi = 0u, close_rssi = 0u;
     if (squelch > 0u) {
-        const uint8_t s = (squelch > 9u) ? 9u : squelch;
-        open_rssi  = (uint8_t)(60u + s * 14u);
-        close_rssi = (uint8_t)(open_rssi - 6u);
+        const uint8_t s    = (squelch > 9u) ? 9u : squelch;
+        const uint8_t band = CW_RF_GetBand(rx_freq);
+        const uint32_t base = (band < 3u) ? 0x010060u : 0x010000u;
+        PY25Q16_ReadBuffer(base + s, &open_rssi, 1u);
+        PY25Q16_ReadBuffer(base + 0x10u + s, &close_rssi, 1u);
+        if (open_rssi == 0u || open_rssi == 0xFFu) {
+            open_rssi  = (uint8_t)(95u + s * 12u);
+            close_rssi = (uint8_t)(open_rssi - 6u);
+        } else if (close_rssi == 0xFFu || close_rssi >= open_rssi) {
+            close_rssi = (open_rssi > 4u) ? (uint8_t)(open_rssi - 4u) : 1u;
+        }
     }
+    s_sq_open_thr  = open_rssi;
+    s_sq_close_thr = close_rssi;
     BK4819_SetupSquelch(open_rssi, close_rssi, 127u, 127u, 255u, 255u);
 
     BK4819_PickRXFilterPathBasedOnFrequency(rx_freq);
@@ -457,12 +483,10 @@ uint16_t CW_RF_ReadRssi(void)
 bool CW_RF_PollSquelch(uint8_t squelch, uint32_t freq_10hz)
 {
     (void)freq_10hz;
-    if (squelch == 0u)
+    if (squelch == 0u || s_sq_open_thr == 0u)
         return true;
     const uint16_t rssi = BK4819_GetRSSI();
-    const uint16_t open_thr  = (uint16_t)(60u + (uint16_t)squelch * 14u);
-    const uint16_t close_thr = (uint16_t)(open_thr - 6u);
-    return s_rx_speaker_on ? (rssi >= close_thr) : (rssi >= open_thr);
+    return s_rx_speaker_on ? (rssi >= s_sq_close_thr) : (rssi >= s_sq_open_thr);
 }
 
 void CW_RF_SetGreenLed(bool on) { BK4819_ToggleGpioOut(BK4819_GPIO6_PIN2_GREEN, on); }

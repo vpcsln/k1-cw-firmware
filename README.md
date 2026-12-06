@@ -88,15 +88,16 @@ All data is stored in the per-bank external PY25Q16 flash tail (`0x00B000–0x00
 | `MENU` | Open 2-level Hierarchical Main Menu |
 | `EXIT` | Clear RX/TX decoded text panes |
 | `F + 1` | Open **Quick Mode Hub** (8 training modes in 1 keypress) |
-| `F + 2` | Open **CW Memories** popup (`1–8` / `MENU` to send) |
+| `F + 2` | Open **CW Memories** popup (`1–8`/`MENU` send, `*` edit) |
 | `F + 3` | Open **CW Channels** picker (`MENU` = tune, `*` = save current freq) |
 | `F + 4` | Toggle **Practice Mode** (Zero RF vs Break-In TX) |
 | `F + 5` | Cycle TX power (`LOW1..HIGH`) |
 | `F + 6` | Toggle RIT on/off |
-| `F + 7` | Open **Progress Dashboard** |
+| `F + 7` | Cycle tuning step (`10 Hz..25 kHz`) |
 | `F + 8` | Cycle Keyer Mode |
-| `F + 9` | Toggle Paddle Swap |
+| `F + 9` | Cycle Squelch (`0..9`) |
 | `F + 0` | Zero-beat **Spot** tone |
+| `F + UP/DN` | Adjust Keyer WPM (`5..60`) |
 
 ### Hierarchical Menu & Training Screens
 - **Main Menu**: `1–6` jumps straight to any category (`Transceiver`, `Guided Course`, `Morse Trainer`, `Progress/Stat`, `Keyer & Audio`, `Radio & Sys`); `MENU` opens an inline value slider (`UP/DOWN` adjust, `MENU` save, `EXIT` cancel).

@@ -11,6 +11,7 @@ extern volatile uint32_t VCP_RxBufPointer;
 
 void VCP_Init(void);
 void VCP_Send(const void *buf, uint32_t len);
+void VCP_SendReply(const void *buf, uint32_t len);
 bool VCP_IsConnected(void);
 
 #endif
