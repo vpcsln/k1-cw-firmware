@@ -571,13 +571,12 @@ void CW_RF_TxBegin(cw_rf_sess_t *s, bool rf_en, uint32_t freq_10hz,
             BK4819_WriteRegister(BK4819_REG_7D, (uint16_t)(0xE940u | 10u));
     }
 
-    /* Zero-pop sidetone bring-up */
+    /* Zero-pop sidetone bring-up (REG_70 stays muted until CW_RF_TxKeySet / LocalService ramps it) */
+    s->st_gain_max = tone_gain;
+    s->st_step     = 0u;
     BK4819_WriteRegister(BK4819_REG_30, 0x0000u);
     BK4819_WriteRegister(BK4819_REG_71, 0x0000u);
-    BK4819_WriteRegister(BK4819_REG_70,
-        tone_gain ? (uint16_t)(BK4819_REG_70_ENABLE_TONE1 |
-                    ((uint16_t)tone_gain << BK4819_REG_70_SHIFT_TONE1_TUNING_GAIN))
-                  : 0x0000u);
+    BK4819_WriteRegister(BK4819_REG_70, 0x0000u);
     BK4819_SetRxAudioGain();
     const uint16_t r48_target = BK4819_ReadRegister(BK4819_REG_48);
     const uint16_t r48_base   = r48_target & 0xFFF0u;
@@ -610,6 +609,18 @@ void CW_RF_TxBegin(cw_rf_sess_t *s, bool rf_en, uint32_t freq_10hz,
     CW_RF_CycReset();
 }
 
+static void write_st_gain_u8(const cw_rf_sess_t *s, uint8_t env_u8)
+{
+    if (env_u8 == 0u || s->st_gain_max == 0u) {
+        fast_write(BK4819_REG_70, 0x0000u);
+        return;
+    }
+    uint8_t g = (uint8_t)(((uint16_t)s->st_gain_max * env_u8 + 127u) >> 8);
+    if (g == 0u) g = 1u;
+    fast_write(BK4819_REG_70, (uint16_t)(BK4819_REG_70_ENABLE_TONE1 |
+               ((uint16_t)g << BK4819_REG_70_SHIFT_TONE1_TUNING_GAIN)));
+}
+
 void CW_RF_TxKeySet(cw_rf_sess_t *s, bool down, void (*poll_fn)(void *), void *poll_arg)
 {
     if (s->key_down == down)
@@ -627,15 +638,17 @@ void CW_RF_TxKeySet(cw_rf_sess_t *s, bool down, void (*poll_fn)(void *), void *p
             if (poll_fn)
                 poll_fn(poll_arg);
         }
+        const uint8_t env_raw = kRaisedCos16[down ? i : (uint8_t)(15u - i)];
+        if (s->st_gain_max > 0u)
+            write_st_gain_u8(s, env_raw);
         if (s->rf_en) {
-            uint8_t env = kRaisedCos16[down ? i : (uint8_t)(15u - i)];
-            if (env < s->env_min)
-                env = s->env_min;
+            uint8_t env = (env_raw < s->env_min) ? s->env_min : env_raw;
             env_apply(s, env);
         }
     }
 
     if (!down) {
+        write_st_gain_u8(s, 0u);
         fast_write(BK4819_REG_71, 0u);
         if (s->rf_en) {
             const uint32_t gate_us = (s->freq_10hz >= 28000000u) ? CW_GATE_UHF_US : CW_GATE_VHF_US;
@@ -675,33 +688,97 @@ void CW_RF_TxEnd(cw_rf_sess_t *s)
 }
 
 /* ---- Hard Zero-RF Local Audio Session (Trainer / QSO Bot / Spot) -------- */
+/* 8-step raised cosine (0..255) over ~2.45 ms (350 us/step) for click-free sidetone */
+static const uint8_t kSidetoneEnv[8] = { 0, 14, 42, 86, 138, 190, 232, 255 };
+#define CW_ST_STEP_US  350u
+
+static void local_write_gain(const cw_rf_sess_t *s, uint8_t step)
+{
+    if (step == 0u || s->st_gain_max == 0u) {
+        fast_write(BK4819_REG_70, 0x0000u);
+        return;
+    }
+    uint8_t g = (uint8_t)(((uint16_t)s->st_gain_max * kSidetoneEnv[step] + 127u) >> 8);
+    if (g == 0u) g = 1u;
+    fast_write(BK4819_REG_70, (uint16_t)(BK4819_REG_70_ENABLE_TONE1 |
+               ((uint16_t)g << BK4819_REG_70_SHIFT_TONE1_TUNING_GAIN)));
+}
+
 void CW_RF_LocalBegin(cw_rf_sess_t *s, uint8_t sidetone_vol, bool mic_for_squeeze)
 {
     CW_RF_TxBegin(s, false, 14405000u, CW_PWR_LOW1, 700u, sidetone_vol, 0, mic_for_squeeze);
+    s->tone_word    = 0u;
+    s->st_want_word = 0u;
+    s->st_step      = 0u;
+    s->st_target_on = false;
+    s->st_next_us   = CW_RF_NowUs();
 }
 
 void CW_RF_LocalToneSet(cw_rf_sess_t *s, uint16_t hz)
 {
     const uint16_t w = CW_RF_ScaleTone(hz);
-    if (w != s->tone_word || (hz > 0u) != s->key_down) {
-        s->tone_word = w;
-        s->key_down  = (hz > 0u);
-        fast_write(BK4819_REG_71, w);
+    const bool want  = (hz > 0u && s->st_gain_max > 0u);
+    if (want) {
+        s->st_want_word = w;
+        if (w != s->tone_word) {
+            s->tone_word = w;
+            fast_write(BK4819_REG_71, w);
+        }
+        if (!s->st_target_on) {
+            s->st_target_on = true;
+            s->key_down     = true;
+            s->st_next_us   = CW_RF_NowUs();
+            CW_RF_LocalService(s);
+        }
+    } else if (s->st_target_on) {
+        s->st_target_on = false;
+        s->key_down     = false;
+        s->st_next_us   = CW_RF_NowUs();
+        CW_RF_LocalService(s);
     }
 }
 
-void CW_RF_LocalSetVol(uint8_t sidetone_vol)
+void CW_RF_LocalService(cw_rf_sess_t *s)
 {
-    const uint8_t g = sidetone_gain_from_vol(sidetone_vol);
-    fast_write(BK4819_REG_70,
-        g ? (uint16_t)(BK4819_REG_70_ENABLE_TONE1 |
-            ((uint16_t)g << BK4819_REG_70_SHIFT_TONE1_TUNING_GAIN))
-          : 0x0000u);
+    const uint8_t tgt = s->st_target_on ? 7u : 0u;
+    if (s->st_step == tgt)
+        return;
+
+    const uint32_t now = CW_RF_NowUs();
+    if ((int32_t)(now - s->st_next_us) < 0)
+        return;
+
+    if (s->st_step < tgt) {
+        s->st_step++;
+        local_write_gain(s, s->st_step);
+    } else {
+        s->st_step--;
+        local_write_gain(s, s->st_step);
+        if (s->st_step == 0u) {
+            s->tone_word = 0u;
+            fast_write(BK4819_REG_71, 0x0000u);
+        }
+    }
+    s->st_next_us = now + CW_ST_STEP_US;
+}
+
+void CW_RF_LocalSetVol(cw_rf_sess_t *s, uint8_t sidetone_vol)
+{
+    s->st_gain_max = sidetone_gain_from_vol(sidetone_vol);
+    local_write_gain(s, s->st_step);
 }
 
 void CW_RF_LocalEnd(cw_rf_sess_t *s)
 {
-    CW_RF_LocalToneSet(s, 0u);
+    s->st_target_on = false;
+    if (s->st_step > 0u) {
+        s->st_next_us = CW_RF_NowUs();
+        while (s->st_step > 0u)
+            CW_RF_LocalService(s);
+    }
+    s->key_down = false;
+    fast_write(BK4819_REG_70, 0x0000u);
+    fast_write(BK4819_REG_71, 0x0000u);
     CW_RF_TxEnd(s);
 }
 

@@ -73,6 +73,21 @@ typedef struct {
     uint32_t    last_activity_ms;
 } cwk_state_t;
 
+/* Per-contact independent asymmetric paddle/PTT integrator debouncer
+ * (Kenneth Kuhn integrator: fast 4 ms press, 6 ms release hysteresis,
+ *  plus latched closure capture so quick taps during LCD blits are never lost). */
+typedef struct {
+    uint8_t  cnt[3];         /* 0..6 per bit: 0=LEFT, 1=RIGHT, 2=PTT */
+    uint8_t  stable;         /* current debounced bitmask */
+    uint8_t  closed;         /* latched rising edges since last consume */
+    uint8_t  last_closed;    /* 1=LEFT, 2=RIGHT (for simultaneous squeeze order) */
+    uint32_t last_us;
+} cwk_deb_t;
+
+void    CWK_DebInit(cwk_deb_t *d, uint8_t initial_raw, uint32_t now_us);
+uint8_t CWK_DebTick(cwk_deb_t *d, uint8_t raw, uint32_t now_us);
+uint8_t CWK_DebConsumeClosed(cwk_deb_t *d);
+
 /* Default keyer configuration (Morserino-32 Enhanced Curtis B: 75%/45%). */
 void CWK_DefaultCfg(cwk_cfg_t *cfg);
 
@@ -88,8 +103,14 @@ void CWK_Reset(cwk_state_t *s);
  *   now_ms     : monotonic millisecond clock
  *   ev_out     : optional event filled when an element completes or straight edge occurs
  * Returns true when carrier/sidetone should be keyed DOWN. */
-bool CWK_Step(cwk_state_t *s, bool left, bool right, bool ptt,
-              uint32_t now_us, uint32_t now_ms, cwk_event_t *ev_out);
+bool CWK_StepEx(cwk_state_t *s, bool left, bool right, bool ptt,
+                uint8_t closed_raw, uint32_t now_us, uint32_t now_ms, cwk_event_t *ev_out);
+
+static inline bool CWK_Step(cwk_state_t *s, bool left, bool right, bool ptt,
+                            uint32_t now_us, uint32_t now_ms, cwk_event_t *ev_out)
+{
+    return CWK_StepEx(s, left, right, ptt, 0u, now_us, now_ms, ev_out);
+}
 
 static inline bool CWK_IsIdle(const cwk_state_t *s)
 {

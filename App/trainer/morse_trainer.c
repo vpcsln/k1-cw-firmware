@@ -111,7 +111,10 @@ bool MT_UnlockNextLesson(void)
     const uint8_t c = (gCwCfg.train.course < CW_COURSE_COUNT) ? gCwCfg.train.course : 0u;
     if (gCwProg.lesson[c] >= lmax)
         return false;
-    gCwProg.lesson[c] = CW_CorporaNextStop((uint8_t)(gCwProg.lesson[c] + 1u), lmax, smask);
+    gCwProg.lesson[c]           = CW_CorporaNextStop((uint8_t)(gCwProg.lesson[c] + 1u), lmax, smask);
+    gCwProg.guided_step[c]      = GS_INTRO;
+    gCwProg.guided_trial[c]     = 0u;
+    gCwProg.guided_intro_idx[c] = 0u;
     clear_mastery_windows();
     (void)CW_StoreSaveProgress();
     return true;
@@ -129,7 +132,10 @@ void MT_SetLesson(uint8_t new_lesson)
     if (new_lesson > lmax) new_lesson = lmax;
     const uint8_t c = (gCwCfg.train.course < CW_COURSE_COUNT) ? gCwCfg.train.course : 0u;
     if (gCwProg.lesson[c] != new_lesson) {
-        gCwProg.lesson[c] = new_lesson;
+        gCwProg.lesson[c]           = new_lesson;
+        gCwProg.guided_step[c]      = GS_INTRO;
+        gCwProg.guided_trial[c]     = 0u;
+        gCwProg.guided_intro_idx[c] = 0u;
         clear_mastery_windows();
         (void)CW_StoreSaveProgress();
     }
@@ -182,10 +188,16 @@ static void init_adaptive_weights(mtrain_t *mt)
 {
     const uint8_t n = mt->lesson;
     for (uint8_t i = 0u; i < MORSE_SYMBOLS; i++) {
-        if (i < n && i + 5u >= n)
-            mt->weight[i] = (uint8_t)(7u + i - n); /* 2..6 for 5 newest */
-        else
-            mt->weight[i] = 1u;
+        uint8_t w = (i < n && i + 5u >= n) ? (uint8_t)(7u + i - n) : 1u;
+        if (i < n) {
+            const int8_t si = MORSE_Index(mt->course_syms[i]);
+            const uint8_t maxw = (n > 6u) ? n : 6u;
+            if (si >= 0 && gCwProg.sym_weight[si] > 0u) {
+                w = gCwProg.sym_weight[si];
+                if (w > maxw) w = maxw;
+            }
+        }
+        mt->weight[i] = w ? w : 1u;
     }
     mt->unseen_mask = (n >= 64u) ? ~0ULL : ((1ULL << n) - 1ULL);
 }
@@ -431,11 +443,27 @@ static void build_prompt_from_src(mtrain_t *mt, uint8_t src, uint8_t forced_len)
     }
 }
 
+/* Wrapper that avoids identical back-to-back prompts when pool permits */
+static void build_varied_prompt(mtrain_t *mt, uint8_t src, uint8_t forced_len)
+{
+    const bool allow_dedup = (mt->lesson >= 3u || !mt->koch_active || src != TSRC_RANDOM);
+    for (uint8_t tries = 0u; tries < 3u; tries++) {
+        build_prompt_from_src(mt, src, forced_len);
+        if (!allow_dedup || mt->prompt_len != mt->prev_prompt_len ||
+            memcmp(mt->prompt, mt->prev_prompt, mt->prompt_len) != 0)
+            break;
+    }
+    mt->prev_prompt_len = mt->prompt_len;
+    if (mt->prompt_len > 0u)
+        memcpy(mt->prev_prompt, mt->prompt, mt->prompt_len);
+}
+
 static void clear_answer(mtrain_t *mt)
 {
     mt->answer_len  = 0u;
     mt->cur_code    = 1u;
     mt->cur_depth   = 0u;
+    mt->cur_dahs    = 0u;
     mt->cur_pat[0]  = '\0';
     mt->e_streak    = 0u;
     mt->joined_hint = false;
@@ -632,8 +660,11 @@ static void update_weights_on_result(mtrain_t *mt, bool right)
     if (right) {
         for (uint8_t p = 0u; p < mt->prompt_len; p++) {
             for (uint8_t k = 0u; k < n; k++) {
-                if (mt->course_syms[k] == mt->prompt[p] && mt->weight[k] > 1u)
+                if (mt->course_syms[k] == mt->prompt[p] && mt->weight[k] > 1u) {
                     mt->weight[k]--;
+                    const int8_t si = MORSE_Index(mt->course_syms[k]);
+                    if (si >= 0) gCwProg.sym_weight[si] = mt->weight[k];
+                }
             }
         }
     } else {
@@ -647,6 +678,8 @@ static void update_weights_on_result(mtrain_t *mt, bool right)
             if (mt->course_syms[k] == mt->prompt[first]) {
                 uint16_t nw = (uint16_t)mt->weight[k] + 4u;
                 mt->weight[k] = (uint8_t)((nw > n) ? n : nw);
+                const int8_t si = MORSE_Index(mt->course_syms[k]);
+                if (si >= 0) gCwProg.sym_weight[si] = mt->weight[k];
             }
             if ((first > 0u && mt->course_syms[k] == mt->prompt[first - 1u] &&
                  mt->prompt[first - 1u] != mt->prompt[first]) ||
@@ -655,6 +688,8 @@ static void update_weights_on_result(mtrain_t *mt, bool right)
             {
                 uint16_t nw = (uint16_t)mt->weight[k] + 2u;
                 mt->weight[k] = (uint8_t)((nw > n) ? n : nw);
+                const int8_t si = MORSE_Index(mt->course_syms[k]);
+                if (si >= 0) gCwProg.sym_weight[si] = mt->weight[k];
             }
         }
     }
@@ -707,6 +742,160 @@ static void record_first_try_stats(mtrain_t *mt, bool right, bool is_timeout)
     if (mt->koch_active && !mt->guided) {
         mt->recommend_next = (mt->lesson < mt->lesson_max) && MT_IsPassing(true);
     }
+
+    /* Periodic auto-save every 10 first-try prompts so power-off never loses progress */
+    if (++mt->auto_save_cnt >= 10u) {
+        mt->auto_save_cnt = 0u;
+        if (mt->guided) {
+            const uint8_t c = (gCwCfg.train.course < CW_COURSE_COUNT) ? gCwCfg.train.course : 0u;
+            gCwProg.guided_step[c]      = mt->g_step;
+            gCwProg.guided_trial[c]     = mt->g_trial;
+            gCwProg.guided_intro_idx[c] = mt->g_intro_idx;
+        }
+        (void)CW_StoreSaveProgress();
+    }
+}
+
+/* ---- Smart Coach Recommendation Engine ---------------------------------- */
+static uint8_t collect_weak_chars(const mtrain_t *mt, uint8_t *out_syms, uint8_t max_out,
+                                  uint8_t *worst_pct_out)
+{
+    uint8_t cnt = 0u;
+    uint8_t best_pct = 100u;
+    uint8_t limit = mt->koch_active ? mt->lesson : mt->course_len;
+    if (limit > mt->course_len) limit = mt->course_len;
+
+    for (uint8_t i = 0u; i < limit; i++) {
+        const uint8_t sym = mt->course_syms[i];
+        const int8_t  si  = MORSE_Index(sym);
+        if (si < 0 || gCwProg.tries[si] < 5u) continue;
+        const uint8_t pct = (uint8_t)((gCwProg.right[si] * 100u) / gCwProg.tries[si]);
+        if (pct < 82u) {
+            if (pct < best_pct) best_pct = pct;
+            if (cnt < max_out) out_syms[cnt++] = sym;
+        }
+    }
+    if (worst_pct_out) *worst_pct_out = best_pct;
+    return cnt;
+}
+
+void MT_ComputeRecommendation(mtrain_t *mt)
+{
+    const uint8_t wpct  = MT_GetWindowPct();
+    const uint8_t acc   = mt->sess_done ? (uint8_t)((mt->sess_right * 100u) / mt->sess_done) : wpct;
+    uint8_t weak[6];
+    uint8_t worst_pct = 100u;
+    const uint8_t nweak = collect_weak_chars(mt, weak, 5u, &worst_pct);
+
+    /* 1. Guided Course milestone: seamlessly guide right into next step / new char! */
+    if (mt->guided) {
+        mt->rec_kind = MT_REC_GUIDED_NEXT;
+        if (mt->g_step == GS_INTRO) {
+            char lb[6], pat[9];
+            MORSE_Label(mt->newest_sym, lb, sizeof(lb));
+            MORSE_Pattern(mt->newest_sym, pat, sizeof(pat));
+            sprintf(mt->rec_title, "LEARN '%s' %s", lb, pat);
+            sprintf(mt->rec_reason, "LESSON %u UNLOCKED!", (unsigned)mt->lesson);
+            strcpy(mt->rec_btn, "LEARN");
+        } else if (mt->g_step >= GS_STAGE_GRP3 && mt->g_step <= GS_STAGE_MIXED) {
+            if (mt->g_step == GS_STAGE_MIXED) {
+                mt->rec_kind = MT_REC_TRY_QSO;
+                strcpy(mt->rec_title,  "TRY LIVE QSO BOT");
+                strcpy(mt->rec_reason, "COURSE COMPLETE!");
+                strcpy(mt->rec_btn,    "QSOBOT");
+            } else {
+                strcpy(mt->rec_title,  "NEXT FLUENCY STAGE");
+                strcpy(mt->rec_reason, "REAL WORDS & SPEED");
+                strcpy(mt->rec_btn,    "NEXT");
+            }
+        } else {
+            sprintf(mt->rec_title, "CONTINUE LESSON %u", (unsigned)mt->lesson);
+            strcpy(mt->rec_reason, "RESUMES RIGHT HERE");
+            strcpy(mt->rec_btn,    "CONT");
+        }
+        return;
+    }
+
+    /* 2. Koch passing (>=90% of 50 & >=80% newest) -> Unlock & Learn next char! */
+    if (mt->koch_active && mt->lesson < mt->lesson_max && MT_IsPassing(true)) {
+        const uint8_t next_l = CW_CorporaNextStop((uint8_t)(mt->lesson + 1u), mt->lesson_max, mt->stop_mask);
+        char lb[6];
+        MORSE_Label(mt->course_syms[next_l - 1u], lb, sizeof(lb));
+        mt->rec_kind = MT_REC_UNLOCK_LEARN;
+        sprintf(mt->rec_title,  "ADD '%s' & LEARN", lb);
+        sprintf(mt->rec_reason, "WIN %u%% HIT! READY", (unsigned)wpct);
+        strcpy(mt->rec_btn,     "UNLOCK");
+        return;
+    }
+
+    /* 3. Weak characters dragging accuracy below 80% -> targeted drill! */
+    if (nweak > 0u && worst_pct < 80u && gCwCfg.train.source != TSRC_PRACTICE) {
+        mt->rec_kind = MT_REC_DRILL_WEAK;
+        strcpy(mt->rec_title, "DRILL WEAK:");
+        for (uint8_t i = 0u; i < nweak && i < 4u; i++) {
+            char lb[6];
+            MORSE_Label(weak[i], lb, sizeof(lb));
+            if (strlen(mt->rec_title) + strlen(lb) + 1u < sizeof(mt->rec_title)) {
+                strcat(mt->rec_title, " ");
+                strcat(mt->rec_title, lb);
+            }
+        }
+        char wlb[6];
+        MORSE_Label(weak[0], wlb, sizeof(wlb));
+        sprintf(mt->rec_reason, "LOWEST %s (%u%%) FIX IT", wlb, (unsigned)worst_pct);
+        strcpy(mt->rec_btn, "DRILL");
+        return;
+    }
+
+    /* 4. Full alphabet mastered -> bump Farnsworth pace OR try QSO Bot! */
+    if (mt->lesson >= mt->lesson_max && wpct >= 88u) {
+        if (gCwCfg.train.pace_wpm < gCwCfg.train.listen_wpm) {
+            mt->rec_kind = MT_REC_PACE_UP;
+            sprintf(mt->rec_title,  "PACE UP -> %u WPM", (unsigned)(gCwCfg.train.pace_wpm + 1u));
+            strcpy(mt->rec_reason,  "CLOSE FARNSWORTH GAP");
+            strcpy(mt->rec_btn,     "FASTER");
+        } else {
+            mt->rec_kind = MT_REC_TRY_QSO;
+            strcpy(mt->rec_title,  "TRY LIVE QSO BOT");
+            strcpy(mt->rec_reason, "READY FOR ON-AIR CW!");
+            strcpy(mt->rec_btn,    "QSOBOT");
+        }
+        return;
+    }
+
+    /* 5. High accuracy on random chars (lesson >= 6) -> suggest real words for variety! */
+    if (mt->lesson >= 6u && acc >= 88u && gCwCfg.train.source == TSRC_RANDOM &&
+        (mt->mode == MT_MODE_ECHO || mt->mode == MT_MODE_GEN))
+    {
+        mt->rec_kind = MT_REC_TRY_WORDS;
+        strcpy(mt->rec_title,  "TRY REAL WORDS");
+        strcpy(mt->rec_reason, "GREAT ACC! MIX IT UP");
+        strcpy(mt->rec_btn,    "WORDS");
+        return;
+    }
+
+    /* 6. Default: keep building mastery window with clear remaining count */
+    mt->rec_kind = MT_REC_CONTINUE;
+    if (mt->koch_active) {
+        sprintf(mt->rec_title, "CONTINUE L%u ECHO", (unsigned)mt->lesson);
+        if (gCwProg.win_n < MT_WIN_MAX)
+            sprintf(mt->rec_reason, "%u MORE FOR 50-WIN", (unsigned)(MT_WIN_MAX - gCwProg.win_n));
+        else
+            sprintf(mt->rec_reason, "WIN %u%% -> AIM 90%%", (unsigned)wpct);
+    } else {
+        strcpy(mt->rec_title,  "ONE MORE ROUND");
+        sprintf(mt->rec_reason, "SESSION ACC %u%%", (unsigned)acc);
+    }
+    strcpy(mt->rec_btn, "CONT");
+}
+
+static void save_guided_checkpoint(const mtrain_t *mt)
+{
+    if (!mt->guided) return;
+    const uint8_t c = (gCwCfg.train.course < CW_COURSE_COUNT) ? gCwCfg.train.course : 0u;
+    gCwProg.guided_step[c]      = mt->g_step;
+    gCwProg.guided_trial[c]     = mt->g_trial;
+    gCwProg.guided_intro_idx[c] = mt->g_intro_idx;
 }
 
 /* ---- Guided Course VM Step Setup ---------------------------------------- */
@@ -728,7 +917,7 @@ static void prepare_next_prompt(mtrain_t *mt, uint32_t now_ms)
         if ((now_ms - mt->sess_start_ms) >= (uint32_t)gCwCfg.train.session_min * 60000u) {
             mt->state = MT_ST_SUMMARY;
             strcpy(mt->step_title, "SESSION COMPLETE");
-            strcpy(mt->hint_line,  "MENU: AGAIN  EXIT:END");
+            MT_ComputeRecommendation(mt);
             (void)CW_StoreSaveProgress();
             mt->dirty = true;
             return;
@@ -742,8 +931,8 @@ static void prepare_next_prompt(mtrain_t *mt, uint32_t now_ms)
     {
         if (mt->gen_words_sent >= gCwCfg.train.max_words) {
             mt->state = MT_ST_SUMMARY;
-            strcpy(mt->step_title, "SEQUENCE DONE <AR>");
-            strcpy(mt->hint_line,  "MENU: AGAIN  EXIT:END");
+            strcpy(mt->step_title, "SESSION COMPLETE");
+            MT_ComputeRecommendation(mt);
             (void)CW_StoreSaveProgress();
             mt->dirty = true;
             return;
@@ -751,8 +940,10 @@ static void prepare_next_prompt(mtrain_t *mt, uint32_t now_ms)
     }
 
     if (mt->guided) {
+        save_guided_checkpoint(mt);
         switch (mt->g_step) {
             case GS_INTRO: {
+                if (mt->g_intro_idx >= mt->lesson) mt->g_intro_idx = (uint8_t)(mt->lesson - 1u);
                 mt->prompt[0]     = mt->course_syms[mt->g_intro_idx];
                 mt->prompt_len    = 1u;
                 mt->reveal_prompt = true;
@@ -763,68 +954,82 @@ static void prepare_next_prompt(mtrain_t *mt, uint32_t now_ms)
                 return;
             }
             case GS_LISTEN:
-                build_prompt_from_src(mt, TSRC_RANDOM, 3u);
-                sprintf(mt->step_title, "LISTEN (%u/5)", (unsigned)(mt->g_trial + 1u));
+                build_varied_prompt(mt, TSRC_RANDOM, 3u);
+                sprintf(mt->step_title, "LISTEN (%u/4)", (unsigned)(mt->g_trial + 1u));
                 strcpy(mt->hint_line, "HEAD COPY THEN CHECK");
                 play_current_prompt(mt, false, now_ms);
                 return;
             case GS_DRILL: {
                 mt->sight_drill   = true;
                 mt->reveal_prompt = true;
-                const uint8_t pool = (mt->lesson < 4u) ? mt->lesson : 4u;
+                const uint8_t pool = (mt->lesson < 3u) ? mt->lesson : 3u;
                 const uint8_t sym  = mt->course_syms[mt->lesson - 1u - (mt->g_trial % pool)];
-                mt->prompt_len     = 5u;
-                for (uint8_t i = 0u; i < 5u; i++) mt->prompt[i] = sym;
-                sprintf(mt->step_title, "SEND DRILL (%u/4)", (unsigned)(mt->g_trial + 1u));
+                mt->prompt_len     = 4u;
+                for (uint8_t i = 0u; i < 4u; i++) mt->prompt[i] = sym;
+                sprintf(mt->step_title, "SEND DRILL (%u/3)", (unsigned)(mt->g_trial + 1u));
                 strcpy(mt->hint_line, "KEY WHAT YOU SEE");
                 play_current_prompt(mt, false, now_ms);
                 return;
             }
-            case GS_ECHO_WARM:
-                build_prompt_from_src(mt, TSRC_RANDOM, 1u);
-                sprintf(mt->step_title, "ECHO WARM (%u/10)", (unsigned)(mt->g_trial + 1u));
+            case GS_ECHO_WARM: {
+                const uint8_t gl = (mt->lesson >= 5u && (mt->g_trial & 1u)) ? 2u : 1u;
+                build_varied_prompt(mt, TSRC_RANDOM, gl);
+                sprintf(mt->step_title, "ECHO WARM (%u/8)", (unsigned)(mt->g_trial + 1u));
                 strcpy(mt->hint_line, "LISTEN & KEY BACK");
                 play_current_prompt(mt, false, now_ms);
                 return;
-            case GS_WORDS_WARM:
-                build_prompt_from_src(mt, TSRC_WORDS, 1u);
+            }
+            case GS_WORDS_WARM: {
+                /* Mix real English words & CW abbreviations so early lessons feel fun! */
+                const uint8_t src = (mt->g_trial & 1u) ? TSRC_ABBREV : TSRC_WORDS;
+                build_varied_prompt(mt, src, 2u);
                 sprintf(mt->step_title, "WORD ECHO (%u/5)", (unsigned)(mt->g_trial + 1u));
-                strcpy(mt->hint_line, "ECHO THE WORD");
+                strcpy(mt->hint_line, "REAL WORD / ABBR!");
                 play_current_prompt(mt, false, now_ms);
                 return;
-            case GS_MASTER_CHAR:
-                build_prompt_from_src(mt, TSRC_RANDOM, 1u);
+            }
+            case GS_MASTER_CHAR: {
+                /* Interleave adaptive chars with 2-char groups & real words/abbrevs (anti-boredom!) */
+                const uint32_t roll = mt_rnd(mt, 10u);
+                if (mt->lesson >= 5u && roll < 3u) {
+                    build_varied_prompt(mt, (roll == 0u) ? TSRC_ABBREV : TSRC_WORDS, 2u);
+                } else if (mt->lesson >= 4u && roll < 6u) {
+                    build_varied_prompt(mt, TSRC_RANDOM, 2u);
+                } else {
+                    build_varied_prompt(mt, TSRC_RANDOM, 1u);
+                }
                 sprintf(mt->step_title, "MASTER L%u %u%%",
                         (unsigned)mt->lesson, (unsigned)MT_GetWindowPct());
                 strcpy(mt->hint_line, "90% OF 50 TO UNLOCK");
                 play_current_prompt(mt, false, now_ms);
                 return;
+            }
             case GS_STAGE_GRP3:
-                build_prompt_from_src(mt, TSRC_RANDOM, 3u);
+                build_varied_prompt(mt, TSRC_RANDOM, 3u);
                 sprintf(mt->step_title, "GROUPS 3 %u%%", (unsigned)MT_GetWindowPct());
                 strcpy(mt->hint_line, "90% OF 50 TO PASS");
                 play_current_prompt(mt, false, now_ms);
                 return;
             case GS_STAGE_WORDS:
-                build_prompt_from_src(mt, TSRC_WORDS, 0u);
+                build_varied_prompt(mt, TSRC_WORDS, 0u);
                 sprintf(mt->step_title, "WORDS %u%%", (unsigned)MT_GetWindowPct());
                 strcpy(mt->hint_line, "90% OF 50 TO PASS");
                 play_current_prompt(mt, false, now_ms);
                 return;
             case GS_STAGE_ABBR:
-                build_prompt_from_src(mt, TSRC_ABBREV, 0u);
+                build_varied_prompt(mt, TSRC_ABBREV, 0u);
                 sprintf(mt->step_title, "ABBREVS %u%%", (unsigned)MT_GetWindowPct());
                 strcpy(mt->hint_line, "90% OF 50 TO PASS");
                 play_current_prompt(mt, false, now_ms);
                 return;
             case GS_STAGE_CALLS:
-                build_prompt_from_src(mt, TSRC_CALLS, 0u);
+                build_varied_prompt(mt, TSRC_CALLS, 0u);
                 sprintf(mt->step_title, "CALLSIGNS %u%%", (unsigned)MT_GetWindowPct());
                 strcpy(mt->hint_line, "90% OF 50 TO PASS");
                 play_current_prompt(mt, false, now_ms);
                 return;
             default: /* GS_STAGE_MIXED */
-                build_prompt_from_src(mt, TSRC_MIXED, 0u);
+                build_varied_prompt(mt, TSRC_MIXED, 0u);
                 strcpy(mt->step_title, "MASTERY MIXED");
                 strcpy(mt->hint_line,  "FULL SPEED PRACTICE");
                 play_current_prompt(mt, false, now_ms);
@@ -851,16 +1056,34 @@ static void prepare_next_prompt(mtrain_t *mt, uint32_t now_ms)
         strcpy(mt->hint_line, "U/D:CHAR  KEY:ECHO");
         play_current_prompt(mt, false, now_ms);
     } else if (mt->mode == MT_MODE_GEN || mt->mode == MT_MODE_KOCH_GEN) {
-        build_prompt_from_src(mt, gCwCfg.train.source, 0u);
+        build_varied_prompt(mt, gCwCfg.train.source, 0u);
         mt->reveal_prompt = (gCwCfg.train.gen_display == GDISP_CHAR);
         mt->gen_words_sent++;
         play_current_prompt(mt, false, now_ms);
     } else if (mt->mode == MT_MODE_ECHO || mt->mode == MT_MODE_KOCH_ECHO) {
-        build_prompt_from_src(mt, gCwCfg.train.source, 0u);
+        static const char *const kSrcTag[TSRC_COUNT] = {
+            "RND", "ABBR", "WRD", "CALL", "PFX", "MIX", "FILE", "WEAK"
+        };
+        if (mt->koch_active)
+            sprintf(mt->step_title, "KOCH L%02u %s", (unsigned)mt->lesson,
+                    kSrcTag[gCwCfg.train.source % TSRC_COUNT]);
+        else
+            sprintf(mt->step_title, "ECHO %s", kSrcTag[gCwCfg.train.source % TSRC_COUNT]);
+        build_varied_prompt(mt, gCwCfg.train.source, 0u);
         mt->reveal_prompt = (gCwCfg.train.echo_prompt != EPROMPT_SOUND);
         mt->gen_words_sent++;
         play_current_prompt(mt, false, now_ms);
     }
+}
+
+static bool lesson_has_words_or_abbrevs(mtrain_t *mt)
+{
+    const uint64_t mask = lesson_symbol_mask(mt);
+    uint32_t probe = mt->rng ^ 0x13579BDFu;
+    char tmp[16];
+    if (CW_CorporaPickWord(mask, 2u, 10u, &probe, tmp, sizeof(tmp)) > 0u) return true;
+    if (CW_CorporaPickAbbrev(mask, 2u, 10u, &probe, tmp, sizeof(tmp)) > 0u) return true;
+    return false;
 }
 
 static void guided_enter_step(mtrain_t *mt, uint8_t step, uint32_t now_ms)
@@ -872,6 +1095,8 @@ static void guided_enter_step(mtrain_t *mt, uint8_t step, uint32_t now_ms)
         step = GS_EXPLORE;
     if (step == GS_EXPLORE && (gCwProg.once & CW_ONCE_EXPLORE))
         step = GS_INTRO;
+    if (step == GS_WORDS_WARM && !lesson_has_words_or_abbrevs(mt))
+        step = GS_MASTER_CHAR;
     if (step >= GS_INTRO && step <= GS_MASTER_CHAR && mt->lesson >= mt->lesson_max &&
         gCwProg.stage[c] > 0u)
     {
@@ -882,6 +1107,7 @@ static void guided_enter_step(mtrain_t *mt, uint8_t step, uint32_t now_ms)
     mt->g_step  = step;
     mt->g_trial = 0u;
     mt->dirty   = true;
+    save_guided_checkpoint(mt);
 
     if (step == GS_PADDLE) {
         mt->pchk_stage = MT_PCHK_DIT;
@@ -891,12 +1117,12 @@ static void guided_enter_step(mtrain_t *mt, uint8_t step, uint32_t now_ms)
         return;
     }
     if (step == GS_EXPLORE) {
-        mt->g_explore_dits = 0u;
-        mt->g_explore_dahs = 0u;
-        mt->g_explore_mix  = 0u;
+        mt->g_explore_mask = 0u;
+        mt->free_len       = 0u;
+        mt->free_buf[0]    = '\0';
         clear_answer(mt);
-        strcpy(mt->step_title, "2. EXPLORE KEYING");
-        strcpy(mt->hint_line,  "SEND 3 DIT, 3 DAH, 3 MIX");
+        strcpy(mt->step_title, "2. TRY KEYER");
+        strcpy(mt->hint_line,  "HOLD DIT (LEFT)...");
         mt->state = MT_ST_THINK;
         return;
     }
@@ -904,6 +1130,7 @@ static void guided_enter_step(mtrain_t *mt, uint8_t step, uint32_t now_ms)
         const uint8_t prev = CW_CorporaPrevStop(mt->lesson, mt->lesson_min, mt->stop_mask);
         mt->g_intro_idx    = (mt->lesson > mt->lesson_min) ? prev : 0u;
         mt->g_learn_streak = 0u;
+        save_guided_checkpoint(mt);
         prepare_next_prompt(mt, now_ms);
         return;
     }
@@ -912,6 +1139,7 @@ static void guided_enter_step(mtrain_t *mt, uint8_t step, uint32_t now_ms)
             gCwCfg.train.pace_wpm++;
             mt->sess_pace_wpm = gCwCfg.train.pace_wpm;
             gCwProg.stage[c]  = 1u;
+            gCwProg.guided_step[c] = GS_STAGE_GRP3;
             clear_mastery_windows();
             (void)CW_StoreSaveSettings();
             (void)CW_StoreSaveProgress();
@@ -924,6 +1152,7 @@ static void guided_enter_step(mtrain_t *mt, uint8_t step, uint32_t now_ms)
         }
         step = GS_STAGE_MIXED;
         mt->g_step = step;
+        save_guided_checkpoint(mt);
     }
 
     prepare_next_prompt(mt, now_ms);
@@ -947,45 +1176,56 @@ static void guided_advance(mtrain_t *mt, uint32_t now_ms)
             if (mt->g_intro_idx + 1u < mt->lesson) {
                 mt->g_intro_idx++;
                 mt->g_learn_streak = 0u;
+                save_guided_checkpoint(mt);
+                (void)CW_StoreSaveProgress();
                 prepare_next_prompt(mt, now_ms);
             } else {
                 guided_enter_step(mt, GS_LISTEN, now_ms);
+                (void)CW_StoreSaveProgress();
             }
             break;
         case GS_LISTEN:
-            if (++mt->g_trial < 5u) prepare_next_prompt(mt, now_ms);
-            else                    guided_enter_step(mt, GS_DRILL, now_ms);
+            if (++mt->g_trial < 4u) prepare_next_prompt(mt, now_ms);
+            else { guided_enter_step(mt, GS_DRILL, now_ms); (void)CW_StoreSaveProgress(); }
             break;
         case GS_DRILL:
-            if (++mt->g_trial < 4u) prepare_next_prompt(mt, now_ms);
-            else                    guided_enter_step(mt, GS_ECHO_WARM, now_ms);
+            if (++mt->g_trial < 3u) prepare_next_prompt(mt, now_ms);
+            else { guided_enter_step(mt, GS_ECHO_WARM, now_ms); (void)CW_StoreSaveProgress(); }
             break;
         case GS_ECHO_WARM:
-            if (++mt->g_trial < 10u) prepare_next_prompt(mt, now_ms);
-            else                     guided_enter_step(mt, GS_WORDS_WARM, now_ms);
+            if (++mt->g_trial < 8u) prepare_next_prompt(mt, now_ms);
+            else { guided_enter_step(mt, GS_WORDS_WARM, now_ms); (void)CW_StoreSaveProgress(); }
             break;
         case GS_WORDS_WARM:
             if (++mt->g_trial < 5u) prepare_next_prompt(mt, now_ms);
-            else                    guided_enter_step(mt, GS_MASTER_CHAR, now_ms);
+            else { guided_enter_step(mt, GS_MASTER_CHAR, now_ms); (void)CW_StoreSaveProgress(); }
             break;
         case GS_MASTER_CHAR:
             if (MT_IsPassing(true)) {
                 if (mt->lesson < mt->lesson_max) {
                     MT_UnlockNextLesson();
                     load_active_course(mt);
-                    sprintf(mt->step_title, "UNLOCKED L%u!", (unsigned)mt->lesson);
-                    strcpy(mt->hint_line, "NEW CHARACTER READY");
-                    mt->state        = MT_ST_STEP_DONE;
-                    mt->state_end_ms = now_ms + 1800u;
+                    mt->g_step      = GS_INTRO;
+                    mt->g_trial     = 0u;
+                    const uint8_t prev = CW_CorporaPrevStop(mt->lesson, mt->lesson_min, mt->stop_mask);
+                    mt->g_intro_idx = (mt->lesson > mt->lesson_min) ? prev : 0u;
+                    save_guided_checkpoint(mt);
+                    (void)CW_StoreSaveProgress();
+                    sprintf(mt->step_title, "LEVEL UP! L%u", (unsigned)mt->lesson);
+                    MT_ComputeRecommendation(mt);
+                    mt->state = MT_ST_SUMMARY;
+                    mt->dirty = true;
                     if (gCwCfg.train.confirm_tone) MPLAY_ChimeLevelUp(&mt->player, now_ms);
                 } else {
                     clear_mastery_windows();
-                    gCwProg.stage[c] = 1u;
+                    gCwProg.stage[c]       = 1u;
+                    gCwProg.guided_step[c] = GS_STAGE_GRP3;
+                    mt->g_step             = GS_STAGE_GRP3;
                     (void)CW_StoreSaveProgress();
                     strcpy(mt->step_title, "ALL CHARS MASTERED!");
-                    strcpy(mt->hint_line,  "STARTING SPEED STAGES");
-                    mt->state        = MT_ST_STEP_DONE;
-                    mt->state_end_ms = now_ms + 1800u;
+                    MT_ComputeRecommendation(mt);
+                    mt->state = MT_ST_SUMMARY;
+                    mt->dirty = true;
                     if (gCwCfg.train.confirm_tone) MPLAY_ChimeLevelUp(&mt->player, now_ms);
                 }
             } else {
@@ -998,12 +1238,14 @@ static void guided_advance(mtrain_t *mt, uint32_t now_ms)
         case GS_STAGE_CALLS:
             if (MT_IsPassing(false)) {
                 clear_mastery_windows();
-                gCwProg.stage[c] = (uint8_t)(mt->g_step - GS_STAGE_GRP3 + 2u);
+                gCwProg.stage[c]       = (uint8_t)(mt->g_step - GS_STAGE_GRP3 + 2u);
+                mt->g_step             = (uint8_t)(mt->g_step + 1u);
+                save_guided_checkpoint(mt);
                 (void)CW_StoreSaveProgress();
                 strcpy(mt->step_title, "STAGE PASSED!");
-                strcpy(mt->hint_line,  "NEXT CHALLENGE...");
-                mt->state        = MT_ST_STEP_DONE;
-                mt->state_end_ms = now_ms + 1500u;
+                MT_ComputeRecommendation(mt);
+                mt->state = MT_ST_SUMMARY;
+                mt->dirty = true;
                 if (gCwCfg.train.confirm_tone) MPLAY_ChimeLevelUp(&mt->player, now_ms);
             } else {
                 prepare_next_prompt(mt, now_ms);
@@ -1031,14 +1273,25 @@ static void evaluate_answer(mtrain_t *mt, bool is_timeout, uint32_t now_ms)
 {
     restore_capped_wpm(mt);
 
-    /* Flush any partial symbol */
+    /* Flush any partial symbol (including <ERR> 7+ dits delete-all!) */
     if (mt->cur_depth > 0u) {
-        const uint8_t sym = (mt->cur_depth <= MORSE_ELEMENTS_MAX) ? MORSE_Decode(mt->cur_code) : 0u;
-        if (sym != 0u && mt->answer_len < MT_ANSWER_MAX)
-            mt->answer[mt->answer_len++] = sym;
+        const bool is_err = (mt->cur_depth >= 7u && mt->cur_dahs == 0u);
+        const uint8_t sym = (!is_err && mt->cur_depth <= MORSE_ELEMENTS_MAX)
+                          ? MORSE_Decode(mt->cur_code) : 0u;
         mt->cur_code   = 1u;
         mt->cur_depth  = 0u;
+        mt->cur_dahs   = 0u;
         mt->cur_pat[0] = '\0';
+        if (is_err) {
+            clear_answer(mt);
+            mt->erase_flash_until_ms = now_ms + 900u;
+            mt->state        = MT_ST_THINK;
+            mt->state_end_ms = now_ms + (uint32_t)gCwCfg.train.echo_think_s * 1000u;
+            mt->dirty        = true;
+            return;
+        }
+        if (sym != 0u && mt->answer_len < MT_ANSWER_MAX)
+            mt->answer[mt->answer_len++] = sym;
     }
 
     /* Special: Koch Learn / Preview silent timeout just repeats cleanly */
@@ -1142,6 +1395,7 @@ static void free_append_sym(mtrain_t *mt, uint8_t sym)
 
 static void on_keyer_elem(mtrain_t *mt, bool is_dah, uint16_t mark_ms, uint32_t now_ms)
 {
+    mt->erase_flash_until_ms = 0u;
     if (mt->state == MT_ST_THINK) {
         mt->state      = MT_ST_ANSWER;
         mt->answer_len = 0u;
@@ -1170,13 +1424,20 @@ static void on_keyer_elem(mtrain_t *mt, bool is_dah, uint16_t mark_ms, uint32_t 
 
     mt->last_elem_up_ms = now_ms;
 
+    if (is_dah && mt->cur_dahs < 255u)
+        mt->cur_dahs++;
     if (mt->cur_depth < MORSE_ELEMENTS_MAX) {
-        mt->cur_pat[mt->cur_depth++] = is_dah ? '-' : '.';
-        mt->cur_pat[mt->cur_depth]   = '\0';
+        mt->cur_pat[mt->cur_depth]      = is_dah ? '-' : '.';
+        mt->cur_pat[mt->cur_depth + 1u] = '\0';
         mt->cur_code = (uint8_t)((mt->cur_code << 1) | (is_dah ? 1u : 0u));
-    } else {
-        if (is_dah) mt->cur_code = 0xFFu;
-        mt->cur_depth = MORSE_ELEMENTS_MAX + 1u;
+    }
+    if (mt->cur_depth < 255u)
+        mt->cur_depth++;
+    if (mt->cur_dahs == 0u) {
+        if (mt->cur_depth >= 10u && (mt->mode == MT_MODE_FREE || (mt->guided && mt->g_step == GS_EXPLORE)))
+            strcpy(mt->cur_pat, "<CLR>");
+        else if (mt->cur_depth >= 7u)
+            strcpy(mt->cur_pat, "<ERR>");
     }
     mt->dirty = true;
 }
@@ -1186,39 +1447,56 @@ static void commit_keyed_sym(mtrain_t *mt, uint32_t now_ms)
     if (mt->cur_depth == 0u)
         return;
 
-    /* >= 7 consecutive dits (<ERR>) erases answer / previous word */
-    const bool is_err = (mt->cur_depth >= 7u && mt->cur_code == (uint8_t)(1u << 7));
-    const uint8_t sym = is_err ? MORSE_ERASE
-                               : ((mt->cur_depth <= MORSE_ELEMENTS_MAX) ? MORSE_Decode(mt->cur_code) : 0u);
+    const uint8_t n    = mt->cur_depth;
+    const uint8_t dahs = mt->cur_dahs;
+    /* Alt2 <ERR> / <HH>: >= 7 consecutive dits deletes answer / last word; >= 10 wipes free screen */
+    const bool is_err      = (n >= 7u && dahs == 0u);
+    const bool is_wipe_all = (n >= 10u && dahs == 0u);
+    const uint8_t sym      = is_err ? MORSE_ERASE
+                                    : ((n <= MORSE_ELEMENTS_MAX) ? MORSE_Decode(mt->cur_code) : 0u);
 
     mt->cur_code   = 1u;
     mt->cur_depth  = 0u;
+    mt->cur_dahs   = 0u;
     mt->cur_pat[0] = '\0';
 
     if (mt->mode == MT_MODE_FREE) {
-        free_append_sym(mt, sym ? sym : (uint8_t)'?');
+        if (is_wipe_all) MT_ActionFreeClear(mt);
+        else             free_append_sym(mt, sym ? sym : (uint8_t)'?');
         return;
     }
 
     if (mt->guided && mt->g_step == GS_EXPLORE) {
-        if (sym == 'E')      { if (mt->g_explore_dits < 3u) mt->g_explore_dits++; }
-        else if (sym == 'T') { if (mt->g_explore_dahs < 3u) mt->g_explore_dahs++; }
-        else if (sym != 0u)  { if (mt->g_explore_mix  < 3u) mt->g_explore_mix++;  }
-        free_append_sym(mt, sym ? sym : (uint8_t)'?');
-        if (mt->g_explore_dits >= 3u && mt->g_explore_dahs >= 3u && mt->g_explore_mix >= 3u) {
+        /* Alt2 proven Explore Keying: hold DITs (2+ dits), hold DAHs (2+ dahs), and mix/squeeze! */
+        const uint8_t min_run = (gCwCfg.keyer.mode == CWK_STRAIGHT) ? 1u : 2u;
+        if (n >= min_run && dahs == 0u)            mt->g_explore_mask |= 1u;
+        else if (n >= min_run && dahs == n)        mt->g_explore_mask |= 2u;
+        else if (n >= 2u && dahs > 0u && dahs < n) mt->g_explore_mask |= 4u;
+
+        if (is_wipe_all) MT_ActionFreeClear(mt);
+        else             free_append_sym(mt, sym ? sym : (uint8_t)'?');
+
+        if (mt->g_explore_mask == 7u) {
             strcpy(mt->step_title, "KEYING READY!");
             strcpy(mt->hint_line,  "STARTING LESSON...");
             mt->state        = MT_ST_STEP_DONE;
-            mt->state_end_ms = now_ms + 1200u;
+            mt->state_end_ms = now_ms + 1100u;
             if (gCwCfg.train.confirm_tone) MPLAY_ChimeOk(&mt->player, now_ms);
+        } else if ((mt->g_explore_mask & 1u) == 0u) {
+            strcpy(mt->hint_line, "HOLD DIT (LEFT)...");
+        } else if ((mt->g_explore_mask & 2u) == 0u) {
+            strcpy(mt->hint_line, "HOLD DAH (RIGHT)...");
+        } else {
+            strcpy(mt->hint_line, "SQUEEZE BOTH LEVERS");
         }
         mt->dirty = true;
         return;
     }
 
-    /* Echo / Learn / Preview answer accumulation */
+    /* Echo / Learn / Preview: 7+ consecutive dits (<ERR>/<HH>) deletes ALL keyed chars! */
     if (is_err) {
         clear_answer(mt);
+        mt->erase_flash_until_ms = now_ms + 900u;
         mt->state        = MT_ST_THINK;
         mt->state_end_ms = now_ms + (uint32_t)gCwCfg.train.echo_think_s * 1000u;
         mt->dirty        = true;
@@ -1230,6 +1508,7 @@ static void commit_keyed_sym(mtrain_t *mt, uint32_t now_ms)
         /* Morserino-32: 4 consecutive 'E's resets answer unless prompt starts with E */
         if (mt->e_streak >= 4u && (mt->prompt_len == 0u || mt->prompt[0] != 'E')) {
             clear_answer(mt);
+            mt->erase_flash_until_ms = now_ms + 900u;
             mt->state        = MT_ST_THINK;
             mt->state_end_ms = now_ms + (uint32_t)gCwCfg.train.echo_think_s * 1000u;
             mt->dirty        = true;
@@ -1251,6 +1530,7 @@ void MT_Start(mtrain_t *mt, mt_mode_t mode, uint32_t seed, uint32_t now_ms)
     MPLAY_Init(&mt->player);
 
     mt->mode            = mode;
+    mt->cur_code        = 1u;
     mt->rng             = seed ? seed : 0xC0DEC0DEu;
     mt->sess_start_ms   = now_ms;
     mt->sess_listen_wpm = gCwCfg.train.listen_wpm;
@@ -1286,7 +1566,25 @@ void MT_Start(mtrain_t *mt, mt_mode_t mode, uint32_t seed, uint32_t now_ms)
         strcpy(mt->hint_line,  "1-8:MEM  *:CLR  E:END");
         mt->state = MT_ST_ANSWER;
     } else if (mode == MT_MODE_GUIDED) {
-        guided_enter_step(mt, GS_PADDLE, now_ms);
+        /* Resume right where the learner left off across restarts / interruptions! */
+        const uint8_t c = (gCwCfg.train.course < CW_COURSE_COUNT) ? gCwCfg.train.course : 0u;
+        const uint8_t saved_step = gCwProg.guided_step[c];
+        if (saved_step >= GS_INTRO && saved_step <= GS_STAGE_MIXED &&
+            (gCwProg.once & CW_ONCE_PADDLE) && (gCwProg.once & CW_ONCE_EXPLORE))
+        {
+            const uint8_t saved_trial = gCwProg.guided_trial[c];
+            const uint8_t saved_intro = gCwProg.guided_intro_idx[c];
+            guided_enter_step(mt, saved_step, now_ms);
+            if (mt->g_step == saved_step) {
+                mt->g_trial = saved_trial;
+                if (saved_step == GS_INTRO && saved_intro < mt->lesson)
+                    mt->g_intro_idx = saved_intro;
+                if (mt->state == MT_ST_PLAY)
+                    prepare_next_prompt(mt, now_ms);
+            }
+        } else {
+            guided_enter_step(mt, GS_PADDLE, now_ms);
+        }
     } else if (mode == MT_MODE_KOCH_LEARN || mode == MT_MODE_KOCH_PREVIEW) {
         prepare_next_prompt(mt, now_ms);
     } else {
@@ -1305,7 +1603,16 @@ void MT_Stop(mtrain_t *mt, uint32_t now_ms)
     MPLAY_Stop(&mt->player);
     CWK_Reset(&mt->keyer);
 
-    /* Accumulate practice minutes if session lasted >= 30 s */
+    /* Persist Guided Course checkpoint, adaptive weights & practice minutes cleanly on exit */
+    save_guided_checkpoint(mt);
+    if (mt->koch_active && mt->adaptive_draw) {
+        for (uint8_t k = 0u; k < mt->lesson && k < mt->course_len; k++) {
+            const int8_t si = MORSE_Index(mt->course_syms[k]);
+            if (si >= 0 && mt->weight[k] > 0u)
+                gCwProg.sym_weight[si] = mt->weight[k];
+        }
+    }
+    gCwProg.last_mode = (uint8_t)mt->mode;
     const uint32_t elapsed_s = (now_ms - mt->sess_start_ms) / 1000u;
     if (elapsed_s >= 30u) {
         uint16_t mins = (uint16_t)((elapsed_s + 30u) / 60u);
@@ -1385,11 +1692,20 @@ static uint16_t step_paddle_check(mtrain_t *mt, bool left, bool right, uint32_t 
     return 0u;
 }
 
-uint16_t MT_Step(mtrain_t *mt, bool left, bool right, bool ptt,
-                 uint32_t now_us, uint32_t now_ms)
+uint16_t MT_StepEx(mtrain_t *mt, bool left, bool right, bool ptt,
+                   uint8_t closed_raw, uint32_t now_us, uint32_t now_ms)
 {
-    if (mt->state == MT_ST_IDLE || mt->state == MT_ST_PAUSED || mt->state == MT_ST_SUMMARY)
+    if (mt->state == MT_ST_IDLE || mt->state == MT_ST_PAUSED)
         return 0u;
+
+    /* Summary screen: let Level-Up / OK chime finish cleanly, zero keying */
+    if (mt->state == MT_ST_SUMMARY)
+        return MPLAY_Step(&mt->player, now_ms);
+
+    if (mt->erase_flash_until_ms != 0u && (int32_t)(now_ms - mt->erase_flash_until_ms) >= 0) {
+        mt->erase_flash_until_ms = 0u;
+        mt->dirty = true;
+    }
 
     /* 1. Paddle Check activity */
     if (mt->mode == MT_MODE_PADDLE || (mt->guided && mt->g_step == GS_PADDLE && mt->state != MT_ST_STEP_DONE))
@@ -1554,7 +1870,7 @@ uint16_t MT_Step(mtrain_t *mt, bool left, bool right, bool ptt,
     }
 
     cwk_event_t ev;
-    const bool kd = CWK_Step(&mt->keyer, left, right, ptt, now_us, now_ms, &ev);
+    const bool kd = CWK_StepEx(&mt->keyer, left, right, ptt, closed_raw, now_us, now_ms, &ev);
 
     if (ev.type == CWK_EV_DIT) {
         on_keyer_elem(mt, false, ev.mark_ms, now_ms);
@@ -1624,8 +1940,14 @@ void MT_ActionStartOrPause(mtrain_t *mt, uint32_t now_ms)
 {
     if (mt->state == MT_ST_ARMED || mt->state == MT_ST_SUMMARY) {
         mt->gen_words_sent = 0u;
+        mt->sess_done      = 0u;
+        mt->sess_right     = 0u;
+        mt->sess_errors    = 0u;
         mt->sess_start_ms  = now_ms;
-        prepare_next_prompt(mt, now_ms);
+        if (mt->state == MT_ST_SUMMARY && mt->guided)
+            guided_enter_step(mt, mt->g_step, now_ms);
+        else
+            prepare_next_prompt(mt, now_ms);
     } else if (mt->state == MT_ST_PAUSED) {
         mt->state = mt->resume_state;
         if (mt->state == MT_ST_PLAY)
@@ -1755,12 +2077,94 @@ bool MT_ActionAddNextChar(mtrain_t *mt, uint32_t now_ms)
     return true;
 }
 
+void MT_ActionFinishSummary(mtrain_t *mt, uint32_t now_ms)
+{
+    (void)now_ms;
+    MPLAY_Stop(&mt->player);
+    CWK_Reset(&mt->keyer);
+    save_guided_checkpoint(mt);
+    strcpy(mt->step_title, "SESSION SUMMARY");
+    MT_ComputeRecommendation(mt);
+    (void)CW_StoreSaveProgress();
+    mt->state = MT_ST_SUMMARY;
+    mt->dirty = true;
+}
+
+bool MT_ActionApplyRec(mtrain_t *mt, uint32_t now_ms)
+{
+    mt->gen_words_sent = 0u;
+    mt->sess_done      = 0u;
+    mt->sess_right     = 0u;
+    mt->sess_errors    = 0u;
+    mt->sess_start_ms  = now_ms;
+
+    switch (mt->rec_kind) {
+        case MT_REC_UNLOCK_LEARN:
+            if (MT_UnlockNextLesson()) {
+                load_active_course(mt);
+                mt->mode           = MT_MODE_KOCH_LEARN;
+                mt->koch_active    = true;
+                mt->g_learn_streak = 0u;
+                mt->recommend_next = false;
+                prepare_next_prompt(mt, now_ms);
+            } else {
+                prepare_next_prompt(mt, now_ms);
+            }
+            return false;
+
+        case MT_REC_GUIDED_NEXT:
+            guided_enter_step(mt, mt->g_step, now_ms);
+            return false;
+
+        case MT_REC_DRILL_WEAK: {
+            uint8_t weak[6];
+            const uint8_t nw = collect_weak_chars(mt, weak, 5u, NULL);
+            if (nw > 0u) {
+                gCwProg.practice_len = nw;
+                for (uint8_t i = 0u; i < nw; i++)
+                    gCwProg.practice_set[i] = weak[i];
+                (void)CW_StoreSaveProgress();
+            }
+            gCwCfg.train.source = TSRC_PRACTICE;
+            mt->mode            = MT_MODE_ECHO;
+            mt->koch_active     = false;
+            mt->guided          = false;
+            prepare_next_prompt(mt, now_ms);
+            return false;
+        }
+
+        case MT_REC_TRY_WORDS:
+            gCwCfg.train.source = TSRC_WORDS;
+            (void)CW_StoreSaveSettings();
+            prepare_next_prompt(mt, now_ms);
+            return false;
+
+        case MT_REC_PACE_UP:
+            if (gCwCfg.train.pace_wpm < gCwCfg.train.listen_wpm) {
+                gCwCfg.train.pace_wpm++;
+                mt->sess_pace_wpm = gCwCfg.train.pace_wpm;
+                (void)CW_StoreSaveSettings();
+            }
+            prepare_next_prompt(mt, now_ms);
+            return false;
+
+        case MT_REC_TRY_QSO:
+            return true; /* main loop switches directly into QSO Bot! */
+
+        case MT_REC_CONTINUE:
+        default:
+            prepare_next_prompt(mt, now_ms);
+            return false;
+    }
+}
+
 void MT_ActionFreeClear(mtrain_t *mt)
 {
     mt->free_len    = 0u;
     mt->free_buf[0] = '\0';
     mt->cur_code    = 1u;
     mt->cur_depth   = 0u;
+    mt->cur_dahs    = 0u;
     mt->cur_pat[0]  = '\0';
     mt->dirty       = true;
 }

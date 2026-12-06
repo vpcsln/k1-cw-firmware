@@ -239,7 +239,10 @@ void UI_TrxRenderHub(void)
         const bool sel = (idx == cur);
         char right[8] = "";
         switch (idx) {
-            case 0: sprintf(right, "L%02u", (unsigned)gCwProg.lesson[c]); break;
+            case 0:
+                if ((gCwProg.once & CW_ONCE_EXPLORE) == 0u) strcpy(right, "GO!");
+                else sprintf(right, "L%02u", (unsigned)gCwProg.lesson[c]);
+                break;
             case 1: strcpy(right, kCourseTag[c]); break;
             case 2: sprintf(right, "%2uW", (unsigned)gCwCfg.train.listen_wpm); break;
             case 3: sprintf(right, "%2uW", (unsigned)gCwCfg.train.listen_wpm); break;

@@ -103,7 +103,10 @@ static void describe_item(menu_view_t view, uint8_t idx, param_desc_t *d, char *
         d->label     = kCats[idx];
         d->is_action = true;
         if (idx == 0u)      strcpy(val_str, "TRX");
-        else if (idx == 1u) sprintf(val_str, "L%02u", (unsigned)gCwProg.lesson[c]);
+        else if (idx == 1u) {
+            if ((gCwProg.once & CW_ONCE_EXPLORE) == 0u) strcpy(val_str, "GO!");
+            else sprintf(val_str, "L%02u", (unsigned)gCwProg.lesson[c]);
+        }
         else if (idx == 2u) strcpy(val_str, ">");
         else if (idx == 3u) sprintf(val_str, "%u%%", (unsigned)MT_GetWindowPct());
         else                strcpy(val_str, ">");

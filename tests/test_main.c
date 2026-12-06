@@ -20,7 +20,7 @@ extern void SIM_FlashReset(void);
 
 static void test_morse_tables(void)
 {
-    printf("[1/8] Testing 51-symbol Morse tables & parser...\n");
+    printf("[1/12] Testing 51-symbol Morse tables & parser...\n");
     for (uint8_t i = 0u; i < MORSE_SYMBOLS; i++) {
         const uint8_t sym  = MORSE_SymAt(i);
         assert(sym != 0u);
@@ -51,7 +51,7 @@ static void test_morse_tables(void)
 
 static void test_keyer_all_5_modes(void)
 {
-    printf("[2/8] Testing 5-mode CW keyer (Straight/A/B/Ultimatic/NonSqueeze/Weight/ACS)...\n");
+    printf("[2/12] Testing 5-mode CW keyer (Straight/A/B/Ultimatic/NonSqueeze/Weight/ACS)...\n");
     cwk_cfg_t cfg;
     cwk_state_t k;
     cwk_event_t ev;
@@ -184,14 +184,14 @@ static void feed_morse_rssi(cw_dec_t *d, const char *text, uint8_t wpm, uint32_t
 
 static void test_decoder(void)
 {
-    printf("[3/8] Testing RX RSSI envelope decoder & TX <ERR> word erase...\n");
+    printf("[3/12] Testing RX RSSI envelope decoder & TX <ERR> word erase...\n");
     cw_dec_t d;
     CW_DecInit(&d, 20u);
     uint32_t t = 0u;
     feed_morse_rssi(&d, "CQ DE DL1CW", 20u, &t);
     assert(strstr(d.rx_text, "CQ DE DL1CW") != NULL);
 
-    /* TX <ERR> (7 consecutive dits) erases last word */
+    /* TX <ERR> (7 consecutive dits) erases last word, 10 dits clears TX line */
     CW_DecTxSym(&d, 'C');
     CW_DecTxSym(&d, 'Q');
     CW_DecTxSym(&d, ' ');
@@ -206,11 +206,18 @@ static void test_decoder(void)
     }
     CW_DecTxTick(&d, now + 300u, false);
     assert(strcmp(d.tx_text, "CQ ") == 0);
+    now += 600u;
+    for (uint8_t i = 0u; i < 10u; i++) {
+        CW_DecTxElem(&d, false, now, 60u);
+        now += 120u;
+    }
+    CW_DecTxTick(&d, now + 300u, false);
+    assert(d.tx_len == 0u && d.tx_text[0] == '\0');
 }
 
 static void test_corpora(void)
 {
-    printf("[4/8] Testing Koch curricula, words, abbrevs, callsigns & QSO pools...\n");
+    printf("[4/12] Testing Koch curricula, words, abbrevs, callsigns & QSO pools...\n");
     uint8_t syms[MORSE_SYMBOLS], lmin, lmax;
     uint64_t smask;
     uint32_t rng = 0x12345678u;
@@ -257,7 +264,7 @@ static void test_corpora(void)
 
 static void test_storage_ab_atomic(void)
 {
-    printf("[5/8] Testing A/B atomic CRC32 storage, failover, Guest mode & Snapshots...\n");
+    printf("[5/12] Testing A/B atomic CRC32 storage, failover, Guest mode & Snapshots...\n");
     SIM_FlashReset();
     CW_StoreInit();
     assert(strcmp(gCwCfg.my_call, "N0CALL") == 0);
@@ -351,7 +358,7 @@ static void advance_ms(mtrain_t *mt, uint32_t *t_ms, uint32_t delta_ms)
 
 static void test_trainer_echo_join_and_progression(void)
 {
-    printf("[6/8] Testing Echo Trainer, Split-Letter Join, Adaptive Weights & Progression...\n");
+    printf("[6/12] Testing Echo Trainer, Split-Letter Join, Adaptive Weights & Progression...\n");
     SIM_FlashReset();
     CW_StoreInit();
     gCwCfg.train.course       = CW_COURSE_M32;
@@ -407,7 +414,7 @@ static void test_trainer_echo_join_and_progression(void)
 
 static void test_qso_bot(void)
 {
-    printf("[7/8] Testing QSO Bot (Standard, SOTA/POTA, Contest, AGN/QRS)...\n");
+    printf("[7/12] Testing QSO Bot (Standard, SOTA/POTA, Contest, AGN/QRS)...\n");
     SIM_FlashReset();
     CW_StoreInit();
     strcpy(gCwCfg.my_call, "DL1CW");
@@ -456,7 +463,7 @@ static void test_qso_bot(void)
 
 static void test_menu_navigation(void)
 {
-    printf("[8/8] Testing Hierarchical Menu, Inline Edit & Presets...\n");
+    printf("[8/12] Testing Hierarchical Menu, Inline Edit & Presets...\n");
     SIM_FlashReset();
     CW_StoreInit();
     UI_MenuOpen();
@@ -478,6 +485,248 @@ static void test_menu_navigation(void)
     assert(gCwCfg.keyer.curtis_dit_pct == 75u && gCwCfg.keyer.curtis_dah_pct == 45u);
 }
 
+static void key_dits(mtrain_t *mt, uint8_t count, uint32_t *t_ms)
+{
+    const uint32_t dit = CWK_DitMs(mt->sess_key_wpm);
+    for (uint8_t i = 0u; i < count; i++) {
+        MT_Step(mt, true, false, false, (*t_ms) * 1000u, *t_ms);
+        *t_ms += 5u;
+        MT_Step(mt, true, false, false, (*t_ms) * 1000u, *t_ms);
+        for (uint32_t e = 0u; e < dit + dit + 5u; e += 5u) {
+            *t_ms += 5u;
+            MT_Step(mt, false, false, false, (*t_ms) * 1000u, *t_ms);
+        }
+    }
+}
+
+static void test_debouncer_and_latched_closures(void)
+{
+    printf("[9/12] Testing Per-Contact Asymmetric Debouncer & Latched Closures...\n");
+    cwk_deb_t d;
+    uint32_t t_us = 10000u;
+    CWK_DebInit(&d, 0u, t_us);
+
+    /* 1. Short 3 ms accidental brush must be completely rejected! */
+    for (uint8_t i = 0u; i < 3u; i++) {
+        t_us += 1000u;
+        assert(CWK_DebTick(&d, 0x01u, t_us) == 0u);
+    }
+    assert(CWK_DebConsumeClosed(&d) == 0u);
+    for (uint8_t i = 0u; i < 4u; i++) {
+        t_us += 1000u;
+        assert(CWK_DebTick(&d, 0x00u, t_us) == 0u);
+    }
+
+    /* 2. Solid 4 ms press qualifies cleanly and latches rising edge! */
+    for (uint8_t i = 0u; i < 3u; i++) {
+        t_us += 1000u;
+        assert(CWK_DebTick(&d, 0x01u, t_us) == 0u);
+    }
+    t_us += 1000u;
+    assert(CWK_DebTick(&d, 0x01u, t_us) == 0x01u);
+    assert(CWK_DebConsumeClosed(&d) == 0x01u);
+    assert(CWK_DebConsumeClosed(&d) == 0u); /* cleared on consume */
+
+    /* 3. Single-ms REG_64 false-squeeze spike on RIGHT while LEFT held is rejected! */
+    t_us += 1000u;
+    assert(CWK_DebTick(&d, 0x03u, t_us) == 0x01u);
+    t_us += 1000u;
+    assert(CWK_DebTick(&d, 0x01u, t_us) == 0x01u);
+    assert(CWK_DebConsumeClosed(&d) == 0u);
+
+    /* 4. 5 ms release bounce/chatter stays latched (6 ms release hysteresis!) */
+    for (uint8_t i = 0u; i < 5u; i++) {
+        t_us += 1000u;
+        assert(CWK_DebTick(&d, 0x00u, t_us) == 0x01u);
+    }
+    /* 6th ms of release drops cleanly to 0 */
+    t_us += 1000u;
+    assert(CWK_DebTick(&d, 0x00u, t_us) == 0x00u);
+
+    /* 5. Latched closure survives brief tap into CWK_StepEx (never dropped on LCD blit!) */
+    cwk_cfg_t cfg;
+    cwk_state_t k;
+    cwk_event_t ev;
+    CWK_DefaultCfg(&cfg);
+    cfg.wpm = 20u;
+    CWK_Init(&k, &cfg);
+    assert(CWK_StepEx(&k, false, false, false, 0x02u, 100000u, 100u, &ev) == true);
+    assert(k.cur_elem == 2u); /* DAH started from latched rising edge! */
+}
+
+static void test_err_delete_all_command(void)
+{
+    printf("[10/12] Testing Alt2 <ERR>/<HH> 7-dit Delete-All & 10-dit Clear-All...\n");
+    SIM_FlashReset();
+    CW_StoreInit();
+    gCwCfg.train.course       = CW_COURSE_M32;
+    gCwCfg.train.source       = TSRC_RANDOM;
+    gCwCfg.train.rand_len     = 2u;
+    gCwCfg.train.listen_wpm   = 20u;
+    gCwCfg.train.pace_wpm     = 20u;
+    gCwCfg.train.key_wpm      = 20u;
+    gCwCfg.train.confirm_tone = 0u;
+    gCwCfg.train.echo_wait_ds = 10u;
+
+    /* 1. Echo Trainer: key wrong chars, then 7 dits -> deletes ALL keyed chars! */
+    uint32_t t = 100u;
+    MT_Start(&gTrainer, MT_MODE_KOCH_ECHO, 0x13579BDFu, t);
+    MT_ActionStartOrPause(&gTrainer, t);
+    advance_ms(&gTrainer, &t, 4500u);
+    assert(gTrainer.state == MT_ST_THINK);
+    assert(gTrainer.prompt_len == 2u);
+
+    key_symbol(&gTrainer, 'A', &t, false);
+    advance_ms(&gTrainer, &t, 260u);
+    assert(gTrainer.answer_len == 1u && gTrainer.answer[0] == 'A');
+
+    key_dits(&gTrainer, 7u, &t);
+    assert(strcmp(gTrainer.cur_pat, "<ERR>") == 0);
+    advance_ms(&gTrainer, &t, 260u);
+    assert(gTrainer.answer_len == 0u);
+    assert(gTrainer.state == MT_ST_THINK);
+    assert(gTrainer.erase_flash_until_ms > t);
+    assert(gTrainer.sess_errors == 0u);
+
+    /* Now key the correct prompt and verify it passes cleanly! */
+    key_symbol(&gTrainer, gTrainer.prompt[0], &t, false);
+    advance_ms(&gTrainer, &t, 240u);
+    key_symbol(&gTrainer, gTrainer.prompt[1], &t, false);
+    advance_ms(&gTrainer, &t, 1200u);
+    assert(gTrainer.verdict == MT_VERDICT_RIGHT);
+    MT_Stop(&gTrainer, t);
+
+    /* 2. Free Keying: 7 dits erases last word, 10 dits clears full buffer */
+    MT_Start(&gTrainer, MT_MODE_FREE, 0x2468u, t);
+    key_symbol(&gTrainer, 'C', &t, false); advance_ms(&gTrainer, &t, 240u);
+    key_symbol(&gTrainer, 'Q', &t, false); advance_ms(&gTrainer, &t, 500u);
+    key_symbol(&gTrainer, 'X', &t, false); advance_ms(&gTrainer, &t, 240u);
+    assert(strcmp(gTrainer.free_buf, "CQ X") == 0);
+    key_dits(&gTrainer, 7u, &t);
+    advance_ms(&gTrainer, &t, 240u);
+    assert(strcmp(gTrainer.free_buf, "CQ ") == 0);
+    key_dits(&gTrainer, 10u, &t);
+    assert(strcmp(gTrainer.cur_pat, "<CLR>") == 0);
+    advance_ms(&gTrainer, &t, 240u);
+    assert(gTrainer.free_len == 0u && gTrainer.free_buf[0] == '\0');
+    MT_Stop(&gTrainer, t);
+}
+
+static void test_guided_explore_and_persistence(void)
+{
+    printf("[11/12] Testing Guided Explore Keying (Alt2) & Mid-Session Persistence...\n");
+    SIM_FlashReset();
+    CW_StoreInit();
+    gCwCfg.train.course       = CW_COURSE_M32;
+    gCwCfg.train.confirm_tone = 0u;
+    gCwCfg.train.key_wpm      = 20u;
+    gCwCfg.train.listen_wpm   = 20u;
+    gCwCfg.train.pace_wpm     = 20u;
+    gCwProg.once              = CW_ONCE_PADDLE; /* enter GS_EXPLORE directly */
+
+    uint32_t t = 100u;
+    MT_Start(&gTrainer, MT_MODE_GUIDED, 0x4242u, t);
+    assert(gTrainer.guided && gTrainer.g_step == 1u); /* GS_EXPLORE */
+    assert(gTrainer.g_explore_mask == 0u);
+
+    /* Holding DITs ('S' = ...) satisfies DIT bit (previously got stuck forever!) */
+    key_symbol(&gTrainer, 'S', &t, false);
+    advance_ms(&gTrainer, &t, 260u);
+    assert((gTrainer.g_explore_mask & 1u) != 0u);
+
+    /* Holding DAHs ('O' = ---) satisfies DAH bit */
+    key_symbol(&gTrainer, 'O', &t, false);
+    advance_ms(&gTrainer, &t, 260u);
+    assert((gTrainer.g_explore_mask & 3u) == 3u);
+
+    /* Mixing/squeezing ('K' = -.-) satisfies MIX bit and completes Explore! */
+    key_symbol(&gTrainer, 'K', &t, false);
+    advance_ms(&gTrainer, &t, 260u);
+    assert(gTrainer.g_explore_mask == 7u);
+    assert(gTrainer.state == MT_ST_STEP_DONE);
+
+    /* Advance past celebration -> enters GS_INTRO and persists CW_ONCE_EXPLORE */
+    advance_ms(&gTrainer, &t, 1300u);
+    assert(gTrainer.g_step == 2u); /* GS_INTRO */
+    assert((gCwProg.once & CW_ONCE_EXPLORE) != 0u);
+
+    /* Mid-session interruption & resume persistence across power-off! */
+    gTrainer.g_step  = 3u; /* GS_LISTEN */
+    gTrainer.g_trial = 2u;
+    gTrainer.weight[1] = 5u; /* M32 course slot 1 = 'K' */
+    MT_Stop(&gTrainer, t + 60000u);
+
+    /* Simulate cold reboot from flash */
+    memset(&gCwProg, 0, sizeof(gCwProg));
+    memset(&gTrainer, 0, sizeof(gTrainer));
+    CW_StoreInit();
+    assert((gCwProg.once & CW_ONCE_EXPLORE) != 0u);
+    assert(gCwProg.guided_step[CW_COURSE_M32] == 3u);
+    assert(gCwProg.guided_trial[CW_COURSE_M32] == 2u);
+    assert(gCwProg.sym_weight[MORSE_Index('K')] == 5u);
+
+    MT_Start(&gTrainer, MT_MODE_GUIDED, 0x9999u, t + 70000u);
+    assert(gTrainer.g_step == 3u);  /* resumed exact GS_LISTEN! */
+    assert(gTrainer.g_trial == 2u); /* resumed exact trial 2! */
+    assert(gTrainer.weight[1] == 5u);
+    MT_Stop(&gTrainer, t + 71000u);
+}
+
+static void test_smart_coach_recommendations(void)
+{
+    printf("[12/12] Testing Smart Coach Recommendations & Action Execution...\n");
+    SIM_FlashReset();
+    CW_StoreInit();
+    gCwCfg.train.course     = CW_COURSE_M32;
+    gCwCfg.train.listen_wpm = 20u;
+    gCwCfg.train.pace_wpm   = 15u;
+    gCwCfg.train.source     = TSRC_RANDOM;
+
+    uint32_t t = 500u;
+    /* 1. Passing window -> recommends UNLOCK_LEARN and launches KOCH_LEARN! */
+    gCwProg.lesson[0]  = 4u;
+    gCwProg.win_n      = 50u;
+    gCwProg.win        = 0x0003FFFFFFFFFFFFull; /* 50/50 = 100% */
+    gCwProg.newest_n   = 20u;
+    gCwProg.newest_win = 0x000FFFFFu;           /* 20/20 = 100% */
+    MT_Start(&gTrainer, MT_MODE_KOCH_ECHO, 0x1111u, t);
+    MT_ActionFinishSummary(&gTrainer, t);
+    assert(gTrainer.state == MT_ST_SUMMARY);
+    assert(gTrainer.rec_kind == MT_REC_UNLOCK_LEARN);
+    assert(MT_ActionApplyRec(&gTrainer, t + 100u) == false);
+    assert(gTrainer.lesson == 5u);
+    assert(gTrainer.mode == MT_MODE_KOCH_LEARN);
+
+    /* 2. Weak character (<80% with >=5 tries) -> recommends DRILL_WEAK & sets Practice Set */
+    gCwProg.win_n = 20u; /* not passing 50-char window yet */
+    gCwProg.tries[MORSE_Index('K')] = 10u;
+    gCwProg.right[MORSE_Index('K')] = 6u; /* 60% */
+    MT_Start(&gTrainer, MT_MODE_KOCH_ECHO, 0x2222u, t);
+    MT_ActionFinishSummary(&gTrainer, t);
+    assert(gTrainer.rec_kind == MT_REC_DRILL_WEAK);
+    assert(MT_ActionApplyRec(&gTrainer, t + 100u) == false);
+    assert(gCwCfg.train.source == TSRC_PRACTICE);
+    assert(gCwProg.practice_len >= 1u && gCwProg.practice_set[0] == 'K');
+
+    /* 3. Full alphabet mastered + Farnsworth gap -> PACE_UP; equal WPM -> TRY_QSO! */
+    gCwCfg.train.source = TSRC_RANDOM;
+    gCwProg.right[MORSE_Index('K')] = 10u;
+    gCwProg.lesson[0] = 51u;
+    gCwProg.win_n     = 50u;
+    gCwProg.win       = 0x0003FFFFFFFFFFFFull;
+    MT_Start(&gTrainer, MT_MODE_KOCH_ECHO, 0x3333u, t);
+    MT_ActionFinishSummary(&gTrainer, t);
+    assert(gTrainer.rec_kind == MT_REC_PACE_UP);
+    assert(MT_ActionApplyRec(&gTrainer, t + 100u) == false);
+    assert(gCwCfg.train.pace_wpm == 16u);
+
+    gCwCfg.train.pace_wpm = 20u;
+    MT_Start(&gTrainer, MT_MODE_KOCH_ECHO, 0x4444u, t);
+    MT_ActionFinishSummary(&gTrainer, t);
+    assert(gTrainer.rec_kind == MT_REC_TRY_QSO);
+    assert(MT_ActionApplyRec(&gTrainer, t + 100u) == true); /* tells main loop to launch QSO Bot! */
+}
+
 int main(void)
 {
     test_morse_tables();
@@ -488,6 +737,10 @@ int main(void)
     test_trainer_echo_join_and_progression();
     test_qso_bot();
     test_menu_navigation();
-    printf("\nALL 8 UNIT TEST SUITES PASSED!\n");
+    test_debouncer_and_latched_closures();
+    test_err_delete_all_command();
+    test_guided_explore_and_persistence();
+    test_smart_coach_recommendations();
+    printf("\nALL 12 UNIT TEST SUITES PASSED!\n");
     return 0;
 }

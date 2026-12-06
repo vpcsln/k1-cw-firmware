@@ -63,6 +63,9 @@ void UI_TrainerBuildPanel(void)
         gTrainerUi.panel_items[n++] = TACT_ADD_CHAR;
 
     gTrainerUi.panel_items[n++] = TACT_SWAP_PADDLE;
+    if (mt->mode != MT_MODE_FREE && mt->mode != MT_MODE_PADDLE &&
+        !(mt->guided && mt->g_step <= 1u))
+        gTrainerUi.panel_items[n++] = TACT_SUMMARY;
     gTrainerUi.panel_items[n++] = TACT_END_SESSION;
 
     gTrainerUi.panel_count = n;
@@ -80,6 +83,7 @@ static void draw_action_panel(void)
         "Prompt Display",
         "Add Next Char",
         "Swap Paddles",
+        "Coach Summary",
         "End Session"
     };
 
@@ -189,7 +193,7 @@ static void render_free_keyer(const mtrain_t *mt)
         sprintf(hdr, "KEY: %s", mt->cur_pat);
         GUI_DisplaySmallest(hdr, 2u, 32u, false, true);
     } else {
-        GUI_DisplaySmallest("7xDIT=ERASE  1-8=MEM", 2u, 32u, false, true);
+        GUI_DisplaySmallest("7D:DELW 10D:CLR 1-8:M", 2u, 32u, false, true);
     }
 
     UI_DrawPill("DIT", 2u,  38u, 19u, gTrainerUi.live_dit);
@@ -276,6 +280,68 @@ static void render_generator(const mtrain_t *mt)
     UI_DrawFooter("U/D:WPM *:PAUS M:ACT", "E:END");
 }
 
+/* Dedicated Zero-Collision Smart Coach Summary Screen */
+static void render_session_summary(const mtrain_t *mt)
+{
+    static const char *const kCourseName[5] = { "M32", "LCWO", "CWA", "LICW", "CUST" };
+    char buf[34];
+
+    UI_DrawStatusBar("COACH", "NO RF", false);
+    UI_DisplayClear();
+
+    const uint8_t eff = MPLAY_CalcEffWpm(mt->sess_listen_wpm, mt->sess_pace_wpm,
+                                         gCwCfg.train.manual_spacing != 0u,
+                                         gCwCfg.train.ics_dits, gCwCfg.train.iws_dits);
+    if (mt->koch_active)
+        sprintf(buf, "%s L%02u/%u", kCourseName[gCwCfg.train.course % 5u],
+                (unsigned)mt->lesson, (unsigned)mt->lesson_max);
+    else
+        strcpy(buf, "SESSION SUMMARY");
+    GUI_DisplaySmallest(buf, 1u, 0u, false, true);
+
+    sprintf(buf, "%u/%uW", (unsigned)mt->sess_listen_wpm, (unsigned)eff);
+    const uint8_t sw = (uint8_t)(strlen(buf) * 4u);
+    GUI_DisplaySmallest(buf, (uint8_t)(127u - sw), 0u, false, true);
+
+    draw_status_banner(mt->step_title[0] ? mt->step_title : "SESSION COMPLETE", true);
+
+    /* Row 1 (y=16..20): Session stats */
+    if (mt->sess_done > 0u) {
+        const uint8_t acc = (uint8_t)((mt->sess_right * 100u) / mt->sess_done);
+        sprintf(buf, "ACC:%u%% (%u/%u) STK:%u",
+                (unsigned)acc, (unsigned)mt->sess_right, (unsigned)mt->sess_done,
+                (unsigned)gCwProg.cur_streak);
+    } else {
+        sprintf(buf, "WORDS:%u  BEST STK:%u",
+                (unsigned)mt->gen_words_sent, (unsigned)gCwProg.best_streak);
+    }
+    GUI_DisplaySmallest(buf, 2u, 16u, false, true);
+
+    /* Row 2 (y=22..26): Rolling Koch window OR lifetime summary */
+    if (mt->koch_active) {
+        sprintf(buf, "WIN:%u%%(%u/50) NEW:%u%%",
+                (unsigned)MT_GetWindowPct(), (unsigned)gCwProg.win_n,
+                (unsigned)MT_GetNewestPct());
+    } else {
+        const uint8_t all_acc = gCwProg.total_prompts
+                              ? (uint8_t)((gCwProg.total_right * 100u) / gCwProg.total_prompts) : 0u;
+        sprintf(buf, "ALL:%u%% BEST:%u MIN:%u",
+                (unsigned)all_acc, (unsigned)gCwProg.best_streak, (unsigned)gCwProg.total_minutes);
+    }
+    GUI_DisplaySmallest(buf, 2u, 22u, false, true);
+
+    /* Smart Coach Recommendation Box (y=29..46, zero collision!) */
+    UI_FillRect(1u, 29u, 126u, 18u, false);
+    UI_DrawBox(1u, 29u, 126u, 18u);
+    sprintf(buf, "NEXT:%s", mt->rec_title[0] ? mt->rec_title : "CONTINUE");
+    GUI_DisplaySmallest(buf, 4u, 32u, false, true);
+    if (mt->rec_reason[0])
+        GUI_DisplaySmallest(mt->rec_reason, 4u, 39u, false, true);
+
+    sprintf(buf, "M:%s *:AGAIN", mt->rec_btn[0] ? mt->rec_btn : "GO");
+    UI_DrawFooter(buf, "E:EXIT");
+}
+
 static void render_echo_and_guided(const mtrain_t *mt)
 {
     const char *tag = mt->guided ? "GUIDED"
@@ -304,14 +370,16 @@ static void render_echo_and_guided(const mtrain_t *mt)
     /* Status banner */
     const char *btxt = "LISTEN";
     bool binv = false;
-    if (mt->state == MT_ST_ARMED)          btxt = "TAP PADDLE / MENU";
+    if (mt->erase_flash_until_ms != 0u)    { btxt = "ERASED! TRY AGAIN"; binv = true; }
+    else if (mt->state == MT_ST_ARMED)     btxt = "TAP PADDLE / MENU";
     else if (mt->state == MT_ST_PAUSED)    btxt = "PAUSED";
     else if (mt->state == MT_ST_PLAY)      btxt = mt->sight_drill ? "SEND WHAT YOU SEE" : "LISTEN...";
-    else if (mt->state == MT_ST_THINK)     btxt = (mt->guided && mt->g_step == 1u) ? "EXPLORE KEYING" : "YOUR TURN";
+    else if (mt->state == MT_ST_THINK)     btxt = (mt->guided && mt->g_step == 1u)
+                                                  ? (mt->hint_line[0] ? mt->hint_line : "HOLD DIT, DAH, BOTH")
+                                                  : "YOUR TURN";
     else if (mt->state == MT_ST_ANSWER)    btxt = "KEYING...";
     else if (mt->state == MT_ST_REVEAL)    btxt = "THAT WAS:";
     else if (mt->state == MT_ST_STEP_DONE) { btxt = mt->step_title; binv = true; }
-    else if (mt->state == MT_ST_SUMMARY)   { btxt = "SESSION DONE!"; binv = true; }
     else if (mt->state == MT_ST_FEEDBACK) {
         if (mt->verdict == MT_VERDICT_RIGHT)        { btxt = "RIGHT!"; binv = true; }
         else if (mt->verdict == MT_VERDICT_TIMEOUT) btxt = "TIME UP";
@@ -319,26 +387,29 @@ static void render_echo_and_guided(const mtrain_t *mt)
     }
     draw_status_banner(btxt, binv);
 
-    /* Main content area (y=16..39) */
+    /* Main content area */
     if (mt->guided && mt->g_step == 1u && mt->state != MT_ST_STEP_DONE) {
-        /* Explore keying progress */
-        sprintf(buf, "DIT:%u/3 DAH:%u/3 MIX:%u/3",
-                (unsigned)mt->g_explore_dits,
-                (unsigned)mt->g_explore_dahs,
-                (unsigned)mt->g_explore_mix);
-        GUI_DisplaySmallest(buf, 8u, 19u, false, true);
-        if (mt->free_len > 0u)
-            UI_PrintStringSmallBold(mt->free_buf, 2u, 126u, 3u);
-        else if (mt->cur_pat[0])
-            UI_PrintStringSmallBold(mt->cur_pat, 2u, 126u, 3u);
-    } else if (mt->state == MT_ST_SUMMARY) {
-        const uint8_t acc = mt->sess_done ? (uint8_t)((mt->sess_right * 100u) / mt->sess_done) : 0u;
-        sprintf(buf, "DONE:%u  RIGHT:%u (%u%%)",
-                (unsigned)mt->sess_done, (unsigned)mt->sess_right, (unsigned)acc);
-        GUI_DisplaySmallest(buf, 8u, 20u, false, true);
-        sprintf(buf, "STREAK:%u  BEST:%u",
-                (unsigned)gCwProg.cur_streak, (unsigned)gCwProg.best_streak);
-        GUI_DisplaySmallest(buf, 8u, 29u, false, true);
+        /* Crystal-clear Explore Keying: 3 progress checkboxes + smooth scrolling tail! */
+        UI_DrawPill((mt->g_explore_mask & 1u) ? "DIT OK" : "DIT", 3u,  17u, 36u, (mt->g_explore_mask & 1u) != 0u);
+        UI_DrawPill((mt->g_explore_mask & 2u) ? "DAH OK" : "DAH", 46u, 17u, 36u, (mt->g_explore_mask & 2u) != 0u);
+        UI_DrawPill((mt->g_explore_mask & 4u) ? "MIX OK" : "MIX", 89u, 17u, 36u, (mt->g_explore_mask & 4u) != 0u);
+
+        if (mt->free_len > 0u) {
+            const uint8_t off = (mt->free_len > 17u) ? (uint8_t)(mt->free_len - 17u) : 0u;
+            UI_PrintSmallAt(mt->free_buf + off, 3u, 29u, true, true);
+        } else if (mt->cur_pat[0]) {
+            UI_PrintSmallAt(mt->cur_pat, 3u, 29u, true, true);
+        } else {
+            GUI_DisplaySmallest("TRY BOTH LEVERS TO START", 16u, 30u, false, true);
+        }
+
+        UI_DrawPill("DIT", 2u,  38u, 19u, gTrainerUi.live_dit);
+        UI_DrawPill("DAH", 24u, 38u, 19u, gTrainerUi.live_dah);
+        if (mt->cur_pat[0])
+            GUI_DisplaySmallest(mt->cur_pat, 46u, 40u, false, true);
+        GUI_DisplaySmallest("*:SKIP TO L1", 72u, 40u, false, true);
+        UI_DrawFooter("U/D:WPM *:SKIP M:ACT", "E:END");
+        return;
     } else if (mt->prompt_len == 1u && mt->reveal_prompt) {
         /* Large single-character Learn / Preview / Revealed Echo showcase! */
         char lbl[6];
@@ -379,8 +450,10 @@ static void render_echo_and_guided(const mtrain_t *mt)
         }
         sprintf(buf, "A:%s", astr);
         UI_PrintStringSmallNormal(buf, 2u, 0u, 3u);
-        if (mt->cur_pat[0])
+        if (mt->cur_pat[0]) {
+            UI_FillRect(85u, 24u, 43u, 8u, false);
             UI_PrintStringSmallBold(mt->cur_pat, 86u, 0u, 3u);
+        }
     }
 
     /* Line 4 (y=32..37): Diff feedback OR mastery score */
@@ -440,7 +513,9 @@ static void render_echo_and_guided(const mtrain_t *mt)
 void UI_TrainerRender(void)
 {
     const mtrain_t *mt = &gTrainer;
-    if (mt->mode == MT_MODE_PADDLE || (mt->guided && mt->g_step == 0u && mt->state != MT_ST_STEP_DONE))
+    if (mt->state == MT_ST_SUMMARY)
+        render_session_summary(mt);
+    else if (mt->mode == MT_MODE_PADDLE || (mt->guided && mt->g_step == 0u && mt->state != MT_ST_STEP_DONE))
         render_paddle_check(mt);
     else if (mt->mode == MT_MODE_FREE)
         render_free_keyer(mt);

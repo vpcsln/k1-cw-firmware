@@ -15,6 +15,7 @@ typedef enum {
     TACT_PROMPT_MODE,
     TACT_ADD_CHAR,
     TACT_SWAP_PADDLE,
+    TACT_SUMMARY,
     TACT_END_SESSION,
     TACT_COUNT
 } trainer_act_t;
@@ -22,7 +23,7 @@ typedef enum {
 typedef struct {
     bool         panel_open;
     uint8_t      panel_cursor;
-    uint8_t      panel_items[8];
+    uint8_t      panel_items[TACT_COUNT];
     uint8_t      panel_count;
 
     bool         live_dit;
