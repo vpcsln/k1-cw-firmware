@@ -34,14 +34,14 @@ jobs:
         uses: actions/cache@v6
         with:
           path: ~/arm-gcc
-          key: arm-gcc-${{ env.ARM_GCC }}-x86_64-1
+          key: arm-gcc-${{ env.ARM_GCC }}-x86_64-2
       - name: Download the Arm compiler
         if: steps.gcc.outputs.cache-hit != 'true'
         run: |
           mkdir -p ~/arm-gcc
           curl -fsSL "https://armkeil.blob.core.windows.net/developer/Files/downloads/gnu/$ARM_GCC/binrel/arm-gnu-toolchain-$ARM_GCC-x86_64-arm-none-eabi.tar.xz" |
             tar -xJ -C ~/arm-gcc --strip-components=1 \
-              --exclude='*/share/*' --exclude='*-gdb*' --exclude='*/f951' --exclude='*/cc1plus' \
+              --exclude='*/share/*' --exclude='*-gdb*' --exclude='*/f951' \
               --exclude='*/thumb/v7*' --exclude='*/thumb/v8*' --exclude='*/arm/v*'
       - name: Build the firmware
         run: |
