@@ -3,12 +3,13 @@
 from the Morserino-32 word, abbreviation, callsign prefix, and QSO content
 sources plus Alt2 v9.00 Koch curricula and Guided Course VM steps."""
 
+import argparse
 import os
 import re
 import sys
 
-M32_BASE = "Morserino-32/Software/src"
-OUT_DIR  = "/home/vpc/projects/k1-cw-firmware/App/trainer"
+M32_BASE = ""                    # <Morserino-32 checkout>/Software/src, set in main()
+OUT_DIR  = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "App", "trainer")
 
 
 def parse_string_list(path, max_len=14):
@@ -86,6 +87,15 @@ def c_bytes(data, cols=16):
 
 
 def main():
+    global M32_BASE, OUT_DIR
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("morserino", help="checkout of https://github.com/oe1wkl/Morserino-32")
+    ap.add_argument("--out", default=OUT_DIR, help="output folder (default: App/trainer)")
+    args = ap.parse_args()
+    M32_BASE, OUT_DIR = os.path.join(args.morserino, "Software", "src"), args.out
+    if not os.path.isdir(M32_BASE):
+        sys.exit(f"{M32_BASE} not found: is this a Morserino-32 checkout?")
+
     os.makedirs(OUT_DIR, exist_ok=True)
 
     # 1. Morserino-32 CW Abbreviations (245 unique)

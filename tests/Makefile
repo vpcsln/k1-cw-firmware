@@ -7,7 +7,6 @@ COMMON_SRC = \
 	../App/version.c \
 	../App/bitmaps.c \
 	../App/font.c \
-	../App/external/printf/printf.c \
 	../App/cw/morse_tables.c \
 	../App/cw/cw_storage.c \
 	../App/cw/cw_audio.c \
@@ -25,17 +24,23 @@ COMMON_SRC = \
 	../App/ui/ui_menu.c \
 	../App/ui/ui_trainer.c
 
+# Third-party code. GCC 13 reports an overflow in a loop that checks the buffer size.
+PRINTF_OBJ = build/printf.o
+
 .PHONY: all test shots clean
 
 all: test shots
 
-build/test_main: test_main.c $(COMMON_SRC)
+$(PRINTF_OBJ): ../App/external/printf/printf.c
 	@mkdir -p build
-	$(CC) $(CFLAGS) -o $@ test_main.c $(COMMON_SRC) -lm
+	$(CC) $(CFLAGS) -Wno-stringop-overflow -c -o $@ $<
 
-build/render_ui_shots: render_ui_shots.c $(COMMON_SRC)
-	@mkdir -p build screenshots
-	$(CC) $(CFLAGS) -o $@ render_ui_shots.c $(COMMON_SRC) -lm
+build/test_main: test_main.c $(COMMON_SRC) $(PRINTF_OBJ)
+	$(CC) $(CFLAGS) -o $@ test_main.c $(COMMON_SRC) $(PRINTF_OBJ) -lm
+
+build/render_ui_shots: render_ui_shots.c $(COMMON_SRC) $(PRINTF_OBJ)
+	@mkdir -p screenshots
+	$(CC) $(CFLAGS) -o $@ render_ui_shots.c $(COMMON_SRC) $(PRINTF_OBJ) -lm
 
 test: build/test_main
 	./build/test_main
