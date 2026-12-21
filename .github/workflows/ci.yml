@@ -1,0 +1,31 @@
+name: Build and test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run the test suites and render the screens
+        run: make -C tests all
+
+  firmware:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the firmware
+        run: ./compile-firmware.sh CW
+      - uses: actions/upload-artifact@v4
+        with:
+          name: k1cw
+          path: build/CW/k1cw*.bin
+          if-no-files-found: error

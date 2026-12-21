@@ -27,7 +27,7 @@ extern uint32_t gSimLineBlits[7];
 
 static void test_morse_tables(void)
 {
-    printf("[1/12] Testing 51-symbol Morse tables & parser...\n");
+    printf("[1/22] Testing 51-symbol Morse tables & parser...\n");
     for (uint8_t i = 0u; i < MORSE_SYMBOLS; i++) {
         const uint8_t sym  = MORSE_SymAt(i);
         assert(sym != 0u);
@@ -58,7 +58,7 @@ static void test_morse_tables(void)
 
 static void test_keyer_all_5_modes(void)
 {
-    printf("[2/12] Testing 5-mode CW keyer (Straight/A/B/Ultimatic/NonSqueeze/Weight/ACS)...\n");
+    printf("[2/22] Testing 5-mode CW keyer (Straight/A/B/Ultimatic/NonSqueeze/Weight/ACS)...\n");
     cwk_cfg_t cfg;
     cwk_state_t k;
     cwk_event_t ev;
@@ -204,7 +204,7 @@ static void feed_morse_rssi(cw_dec_t *d, const char *text, uint8_t wpm, uint32_t
 
 static void test_decoder(void)
 {
-    printf("[3/12] Testing RX RSSI envelope decoder & TX <ERR> word erase...\n");
+    printf("[3/22] Testing RX RSSI envelope decoder & TX <ERR> word erase...\n");
     cw_dec_t d;
     CW_DecInit(&d, 20u);
     uint32_t t = 0u;
@@ -237,7 +237,7 @@ static void test_decoder(void)
 
 static void test_corpora(void)
 {
-    printf("[4/12] Testing Koch curricula, words, abbrevs, callsigns & QSO pools...\n");
+    printf("[4/22] Testing Koch curricula, words, abbrevs, callsigns & QSO pools...\n");
     uint8_t syms[MORSE_SYMBOLS], lmin, lmax;
     uint64_t smask;
     uint32_t rng = 0x12345678u;
@@ -284,7 +284,7 @@ static void test_corpora(void)
 
 static void test_storage_ab_atomic(void)
 {
-    printf("[5/12] Testing A/B atomic CRC32 storage, failover, Guest mode & Snapshots...\n");
+    printf("[5/22] Testing A/B atomic CRC32 storage, failover, Guest mode & Snapshots...\n");
     SIM_FlashReset();
     CW_StoreInit();
     assert(strcmp(gCwCfg.my_call, "N0CALL") == 0);
@@ -378,7 +378,7 @@ static void advance_ms(mtrain_t *mt, uint32_t *t_ms, uint32_t delta_ms)
 
 static void test_trainer_echo_join_and_progression(void)
 {
-    printf("[6/12] Testing Echo Trainer, Split-Letter Join, Adaptive Weights & Progression...\n");
+    printf("[6/22] Testing Echo Trainer, Split-Letter Join, Adaptive Weights & Progression...\n");
     SIM_FlashReset();
     CW_StoreInit();
     gCwCfg.train.course       = CW_COURSE_M32;
@@ -434,7 +434,7 @@ static void test_trainer_echo_join_and_progression(void)
 
 static void test_qso_bot(void)
 {
-    printf("[7/12] Testing QSO Bot (Standard, SOTA/POTA, Contest, AGN/QRS)...\n");
+    printf("[7/22] Testing QSO Bot (Standard, SOTA/POTA, Contest, AGN/QRS)...\n");
     SIM_FlashReset();
     CW_StoreInit();
     strcpy(gCwCfg.my_call, "DL1CW");
@@ -483,7 +483,7 @@ static void test_qso_bot(void)
 
 static void test_menu_navigation(void)
 {
-    printf("[8/12] Testing Hierarchical Menu, Inline Edit & Presets...\n");
+    printf("[8/22] Testing Hierarchical Menu, Inline Edit & Presets...\n");
     SIM_FlashReset();
     CW_StoreInit();
     UI_MenuOpen();
@@ -522,7 +522,7 @@ static void key_dits(mtrain_t *mt, uint8_t count, uint32_t *t_ms)
 
 static void test_debouncer_and_latched_closures(void)
 {
-    printf("[9/17] Testing Per-Contact Asymmetric Debouncer (3ms/4ms) & Stall Decay...\n");
+    printf("[9/22] Testing Per-Contact Asymmetric Debouncer (3ms/4ms) & Stall Decay...\n");
     cwk_deb_t d;
     uint32_t t_us = 10000u;
     CWK_DebInit(&d, 0u, t_us);
@@ -600,7 +600,7 @@ static void test_debouncer_and_latched_closures(void)
 
 static void test_err_delete_all_command(void)
 {
-    printf("[10/12] Testing Alt2 <ERR>/<HH> 7-dit Delete-All & 10-dit Clear-All...\n");
+    printf("[10/22] Testing Alt2 <ERR>/<HH> 7-dit Delete-All & 10-dit Clear-All...\n");
     SIM_FlashReset();
     CW_StoreInit();
     gCwCfg.train.course       = CW_COURSE_M32;
@@ -658,7 +658,7 @@ static void test_err_delete_all_command(void)
 
 static void test_guided_explore_and_persistence(void)
 {
-    printf("[11/12] Testing Guided Explore Keying (Alt2) & Mid-Session Persistence...\n");
+    printf("[11/22] Testing Guided Explore Keying (Alt2) & Mid-Session Persistence...\n");
     SIM_FlashReset();
     CW_StoreInit();
     gCwCfg.train.course       = CW_COURSE_M32;
@@ -718,7 +718,7 @@ static void test_guided_explore_and_persistence(void)
 
 static void test_smart_coach_recommendations(void)
 {
-    printf("[12/12] Testing Smart Coach Recommendations & Action Execution...\n");
+    printf("[12/22] Testing Smart Coach Recommendations & Action Execution...\n");
     SIM_FlashReset();
     CW_StoreInit();
     gCwCfg.train.course     = CW_COURSE_M32;
@@ -773,7 +773,7 @@ static void test_smart_coach_recommendations(void)
 
 static void test_audio_synth_clickfree(void)
 {
-    printf("[13/16] Testing 24 kHz 12-bit DAC1 Raised-Cosine Sidetone Engine...\n");
+    printf("[13/22] Testing 24 kHz 12-bit DAC1 Raised-Cosine Sidetone Engine...\n");
     cw_synth_t syn;
     CW_AudioSynthInit(&syn, 12u);
 
@@ -828,7 +828,7 @@ static void test_audio_synth_clickfree(void)
 
 static void test_pro_iambic_b_and_clock_lock(void)
 {
-    printf("[14/16] Testing Pro Iambic B (Zero-Drop, Zero-Bite, Phase-Lock & Weight)...\n");
+    printf("[14/22] Testing Pro Iambic B (Zero-Drop, Zero-Bite, Phase-Lock & Weight)...\n");
     cwk_cfg_t cfg;
     cwk_state_t k;
     cwk_event_t ev;
@@ -902,7 +902,7 @@ static void gen_audio_block(uint16_t *dst, uint32_t sample_idx0, double freq_hz,
 
 static void test_rx_goertzel_dsp_and_zerobeat(void)
 {
-    printf("[15/16] Testing 13-Bin Goertzel RX Audio DSP & Auto-Zero-Beat Accuracy...\n");
+    printf("[15/22] Testing 13-Bin Goertzel RX Audio DSP & Auto-Zero-Beat Accuracy...\n");
     cw_rx_dsp_t dsp;
     uint16_t blk[CW_DSP_WIN_N];
 
@@ -955,7 +955,7 @@ static void test_rx_goertzel_dsp_and_zerobeat(void)
 
 static void test_noise_proof_rx_decoder(void)
 {
-    printf("[16/16] Testing Noise-Proof RX Decoder (0 False Chars on Static/QRN + Clean CW)...\n");
+    printf("[16/22] Testing Noise-Proof RX Decoder (0 False Chars on Static/QRN + Clean CW)...\n");
     cw_dec_t d;
     CW_DecInit(&d, 20u);
 
@@ -1058,7 +1058,7 @@ static void test_noise_proof_rx_decoder(void)
 
 static void test_chatter_latency_and_drip_blit(void)
 {
-    printf("[17/17] Testing Opening Chatter Guard, Gap Latency & Non-Blocking LCD Drip-Blit...\n");
+    printf("[17/22] Testing Opening Chatter Guard, Gap Latency & Non-Blocking LCD Drip-Blit...\n");
     cwk_cfg_t cfg;
     cwk_state_t k;
     cwk_event_t ev;
