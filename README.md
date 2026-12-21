@@ -71,7 +71,6 @@ The **[installation guide](docs/INSTALL.md)** covers every step, including the c
 - **[F4HWN firmware for the UV-K1 and UV-K5 V3](https://github.com/armel/uv-k1-k5v3-firmware-custom)** by Armel (F4HWN), muzkr and contributors: the original code this project is based on.
 - **[Egzumer](https://github.com/egzumer/uv-k5-firmware-custom)**, **[DualTachyon](https://github.com/DualTachyon/uv-k5-firmware)**, OneOfEleven, fagci and others: the earlier UV-K5 firmware behind it.
 - **[Morserino-32](https://github.com/oe1wkl/Morserino-32)** by Willi Kraml (OE1WKL): training concepts, and the source of the word, abbreviation and callsign prefix lists.
-- **Alt2 v9.00** by Chireix: guided course and trainer design.
 - [CherryUSB](https://github.com/cherry-embedded/CherryUSB), Arm CMSIS and [Marco Paland's printf](https://github.com/mpaland/printf).
 
 See [NOTICE](NOTICE) for the full attribution from the F4HWN project.
