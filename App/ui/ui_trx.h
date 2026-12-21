@@ -5,6 +5,8 @@
 #include <stdint.h>
 #include "cw/cw_decoder.h"
 
+#define UI_HUB_ITEMS 9u
+
 /* Transceiver UI runtime state (driven by main loop) */
 typedef struct {
     cw_dec_t dec;

@@ -39,7 +39,7 @@ typedef struct {
     char         qso_pat[9];
 
     /* Progress & Stats Dashboard state */
-    uint8_t      stats_page;      /* 0=Overview, 1=Per-Char Grid */
+    uint8_t      stats_page;      /* 0=Overview, 1=Per-Char Grid, 2=Speed-Test Chart */
     uint8_t      stats_cursor;
 } trainer_ui_state_t;
 

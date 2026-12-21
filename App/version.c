@@ -1,7 +1,7 @@
 #include "version.h"
 
 #ifndef VERSION_STRING
-#define VERSION_STRING "v1.0.0"
+#define VERSION_STRING "v1.1.0"
 #endif
 #ifndef BUILD_COMMIT
 #define BUILD_COMMIT "dev"

@@ -306,7 +306,13 @@ static void render_session_summary(const mtrain_t *mt)
     draw_status_banner(mt->step_title[0] ? mt->step_title : "SESSION COMPLETE", true);
 
     /* Row 1 (y=16..20): Session stats */
-    if (mt->sess_done > 0u) {
+    if (mt->mode == MT_MODE_TODAY && mt->t_test_all > 0u) {
+        sprintf(buf, "TEST:%u%% %uCPM", (unsigned)mt->t_result.acc_pct, (unsigned)mt->t_result.cpm);
+        if (mt->t_result.rt20) {
+            const uint16_t ms = (uint16_t)(mt->t_result.rt20 * CW_RT_UNIT_MS);
+            sprintf(buf + strlen(buf), " RT:%u.%02uS", (unsigned)(ms / 1000u), (unsigned)((ms % 1000u) / 10u));
+        }
+    } else if (mt->sess_done > 0u) {
         const uint8_t acc = (uint8_t)((mt->sess_right * 100u) / mt->sess_done);
         sprintf(buf, "ACC:%u%% (%u/%u) STK:%u",
                 (unsigned)acc, (unsigned)mt->sess_right, (unsigned)mt->sess_done,
@@ -344,7 +350,7 @@ static void render_session_summary(const mtrain_t *mt)
 
 static void render_echo_and_guided(const mtrain_t *mt)
 {
-    const char *tag = mt->guided ? "GUIDED"
+    const char *tag = (mt->mode == MT_MODE_TODAY) ? "TODAY" : mt->guided ? "GUIDED"
                     : (mt->mode == MT_MODE_KOCH_LEARN   ? "LEARN"
                     : (mt->mode == MT_MODE_KOCH_PREVIEW ? "PREVW"
                     : (mt->koch_active                  ? "KOCH E" : "ECHO")));
@@ -372,7 +378,9 @@ static void render_echo_and_guided(const mtrain_t *mt)
     bool binv = false;
     if (mt->erase_flash_until_ms != 0u)    { btxt = "ERASED! TRY AGAIN"; binv = true; }
     else if (mt->state == MT_ST_ARMED)     btxt = "TAP PADDLE / MENU";
-    else if (mt->state == MT_ST_PAUSED)    btxt = "PAUSED";
+    else if (mt->state == MT_ST_PAUSED)    btxt = (mt->guided || mt->mode == MT_MODE_TODAY)
+                                                  ? "PAUSED - TAP PADDLE" : "PAUSED";
+    else if (mt->state == MT_ST_THINK && mt->choice) btxt = "WHICH ONE? KEYS 1-4";
     else if (mt->state == MT_ST_PLAY)      btxt = mt->sight_drill ? "SEND WHAT YOU SEE" : "LISTEN...";
     else if (mt->state == MT_ST_THINK)     btxt = (mt->guided && mt->g_step == 1u)
                                                   ? (mt->hint_line[0] ? mt->hint_line : "HOLD DIT, DAH, BOTH")
@@ -422,7 +430,7 @@ static void render_echo_and_guided(const mtrain_t *mt)
         UI_DrawMorseBlocks(mt->prompt[0], 30u, 22u);
 
         /* Streak pips for Learn / Intro */
-        if (mt->mode == MT_MODE_KOCH_LEARN || (mt->guided && mt->g_step == 2u)) {
+        if (MT_IsIntro(mt)) {
             for (uint8_t s = 0u; s < 3u; s++) {
                 const uint8_t px = (uint8_t)(100u + s * 9u);
                 UI_FillRect(px, 21u, 6u, 6u, s < mt->g_learn_streak);
@@ -430,6 +438,19 @@ static void render_echo_and_guided(const mtrain_t *mt)
             }
         } else if (mt->cur_pat[0]) {
             UI_PrintStringSmallBold(mt->cur_pat, 86u, 0u, 2u);
+        }
+    } else if (mt->choice) {
+        /* Listening check: four candidates, shown only once the sound has ended */
+        for (uint8_t k = 0u; k < 4u; k++) {
+            const uint8_t x = (uint8_t)(3u + k * 31u);
+            char lbl[6];
+            if (mt->state == MT_ST_THINK) MORSE_Label(mt->ch_opt[k], lbl, sizeof(lbl));
+            else                          strcpy(lbl, "?");
+            UI_DrawBox(x, 16u, 29u, 15u);
+            sprintf(buf, "%u", (unsigned)(k + 1u));
+            GUI_DisplaySmallest(buf, (uint8_t)(x + 3u), 21u, false, true);
+            if (strlen(lbl) == 1u) UI_PrintSmallAt(lbl, (uint8_t)(x + 13u), 20u, true, true);
+            else                   GUI_DisplaySmallest(lbl, (uint8_t)(x + 9u), 21u, false, true);
         }
     } else {
         /* Multi-character prompt + operator answer */
@@ -439,7 +460,7 @@ static void render_echo_and_guided(const mtrain_t *mt)
             format_syms(mt->prompt, mt->prompt_len, pstr, sizeof(pstr));
         else if (mt->prompt_len > 0u) {
             uint8_t qn = (mt->prompt_len < 12u) ? mt->prompt_len : 12u;
-            memset(pstr, '?', qn);
+            for (uint8_t i = 0u; i < qn; i++) pstr[i] = (mt->prompt[i] == ' ') ? ' ' : '?';
             pstr[qn] = '\0';
         }
         format_syms(mt->answer, mt->answer_len, astr, sizeof(astr));
@@ -471,6 +492,13 @@ static void render_echo_and_guided(const mtrain_t *mt)
         GUI_DisplaySmallest(buf, 2u, 32u, false, true);
     } else if (mt->state == MT_ST_FEEDBACK && mt->joined_hint) {
         GUI_DisplaySmallest("JOINED: KEEP DOTS CLOSER", 2u, 32u, false, true);
+    } else if (mt->state == MT_ST_FEEDBACK && mt->verdict == MT_VERDICT_RIGHT &&
+               mt->prompt_len == 1u && mt->rt_ms > 0u && !mt->choice && !mt->sight_drill) {
+        sprintf(buf, "RECOGNISED IN %u.%02uS", (unsigned)(mt->rt_ms / 1000u),
+                (unsigned)((mt->rt_ms % 1000u) / 10u));
+        GUI_DisplaySmallest(buf, 2u, 32u, false, true);
+    } else if (mt->mode == MT_MODE_TODAY && mt->hint_line[0]) {
+        GUI_DisplaySmallest(mt->hint_line, 2u, 32u, false, true);
     } else if (mt->koch_active) {
         sprintf(buf, "WIN:%u%%(%u/50) NEW:%u%%",
                 (unsigned)MT_GetWindowPct(), (unsigned)gCwProg.win_n,
@@ -494,8 +522,9 @@ static void render_echo_and_guided(const mtrain_t *mt)
         UI_DrawPill("READY+1", 46u, 38u, 36u, true);
     } else {
         static const char *const kPMode[3] = { "SND", "TXT", "S+T" };
-        GUI_DisplaySmallest(kPMode[gCwCfg.train.echo_prompt % 3u], 48u, 40u, false, true);
-        if (gCwCfg.train.adapt_speed && !mt->guided)
+        const bool sound_only = mt->guided || mt->mode == MT_MODE_TODAY;
+        GUI_DisplaySmallest(kPMode[sound_only ? 0u : gCwCfg.train.echo_prompt % 3u], 48u, 40u, false, true);
+        if (gCwCfg.train.adapt_speed && !sound_only)
             GUI_DisplaySmallest("ADP", 66u, 40u, false, true);
         if (!gCwCfg.train.save_progress)
             GUI_DisplaySmallest("GST", 84u, 40u, false, true);
@@ -538,9 +567,9 @@ void UI_QsoBotRender(void)
     UI_DrawStatusBar("QSOBOT", "NO RF", false);
     UI_DisplayClear();
 
-    sprintf(buf, "DX:%s", q->bot_call);
+    sprintf(buf, "DX:%s", (q->show_text || q->call_known) ? q->bot_call : "?");
     GUI_DisplaySmallest(buf, 1u, 0u, false, true);
-    sprintf(buf, "%s %uW", kStyle[q->style % 3u], (unsigned)q->bot_wpm);
+    sprintf(buf, "%s %u/%uW", kStyle[q->style % 3u], (unsigned)q->bot_wpm, (unsigned)q->bot_pace);
     const uint8_t sw = (uint8_t)(strlen(buf) * 4u);
     GUI_DisplaySmallest(buf, (uint8_t)(127u - sw), 0u, false, true);
 
@@ -549,7 +578,18 @@ void UI_QsoBotRender(void)
     /* DX last transmission (2 lines x 16 chars) */
     GUI_DisplaySmallestInverse("DX", 2u, 2u, false, true, 10u);
     const uint8_t dlen = (uint8_t)strlen(q->last_bot_tx);
-    if (dlen > 0u) {
+    if (!q->show_text) {
+        if (q->stage == QSO_ST_DONE && q->style == QSO_STYLE_STANDARD) {
+            sprintf(buf, "%s, %s", q->bot_name, q->bot_qth); /* what there was to copy */
+            GUI_DisplaySmallest(buf, 14u, 18u, false, true);
+            sprintf(buf, "UR %s  RIG %s", q->bot_rst, q->bot_rig);
+            GUI_DisplaySmallest(buf, 14u, 25u, false, true);
+        } else if (MPLAY_IsBusy(&q->player)) {
+            UI_PrintStringSmallNormal("[ LISTEN... ]", 13u, 0u, 2u);
+        } else if (dlen > 0u) {
+            GUI_DisplaySmallest("TEXT HIDDEN, 0 SHOWS IT", 14u, 18u, false, true);
+        }
+    } else if (dlen > 0u) {
         const uint8_t start = (dlen > 32u) ? (uint8_t)(dlen - 32u) : 0u;
         char row[17];
         uint8_t n0 = (uint8_t)(dlen - start);
@@ -576,10 +616,78 @@ void UI_QsoBotRender(void)
     }
 
     /* Hint & QSO count */
-    sprintf(buf, "TRY:%.18s #%u", q->hint_msg, (unsigned)q->qsos_this_session);
+    sprintf(buf, "%s%.20s #%u", (q->stage == QSO_ST_ASK || q->stage == QSO_ST_DONE) ? "" : "TRY:",
+            q->hint_msg, (unsigned)q->qsos_this_session);
     GUI_DisplaySmallest(buf, 1u, 41u, false, true);
 
-    UI_DrawFooter("*:RPT  F:NEXT", "E:END");
+    UI_DrawFooter("*:RPT F:NEXT 0:TXT", "E:END");
+}
+
+/* ---- Speed-Test Chart: accuracy, pace and recognition time per session --- */
+static void draw_history_strip(uint8_t y, const char *name, uint8_t field, uint8_t lo, uint8_t hi)
+{
+    const uint8_t h = 11u, x0 = 22u;
+    const uint8_t n = (gCwLearn.hist_n < CW_HIST_MAX) ? (uint8_t)gCwLearn.hist_n : CW_HIST_MAX;
+    char buf[12];
+    uint8_t last = 0u;
+
+    GUI_DisplaySmallest(name, 2u, (uint8_t)(y + 3u), false, true);
+    UI_DrawHLine(x0, (uint8_t)(y + h), CW_HIST_MAX * 2u + 1u, true);
+    for (uint8_t i = 0u; i < n; i++) {
+        const cw_hist_t *e = &gCwLearn.hist[(uint16_t)(gCwLearn.hist_n - n + i) % CW_HIST_MAX];
+        uint8_t v = (field == 0u) ? e->acc_pct : (field == 1u) ? e->pace_wpm : e->rt20;
+        if (v == 0u && field == 2u) continue; /* that test had no single characters */
+        last = v;
+        if (v < lo) v = lo;
+        if (v > hi) v = hi;
+        const uint8_t bar = (uint8_t)(1u + ((uint16_t)(v - lo) * (h - 1u)) / (uint8_t)(hi - lo));
+        UI_DrawVLine((uint8_t)(x0 + 1u + i * 2u), (uint8_t)(y + h - bar), bar, true);
+    }
+    if (n == 0u || (last == 0u && field == 2u)) strcpy(buf, "-");
+    else if (field == 0u) sprintf(buf, "%u%%", (unsigned)last);
+    else if (field == 1u) sprintf(buf, "%u WPM", (unsigned)last);
+    else sprintf(buf, "%u.%02uS", (unsigned)(last * CW_RT_UNIT_MS / 1000u),
+                 (unsigned)((last * CW_RT_UNIT_MS % 1000u) / 10u));
+    GUI_DisplaySmallest(buf, 92u, (uint8_t)(y + 3u), false, true);
+}
+
+static void render_stats_chart(void)
+{
+    char buf[34];
+    UI_DrawStatusBar("CHART", "3/3", false);
+    UI_DisplayClear();
+
+    if (gCwLearn.hist_n == 0u) {
+        UI_PrintStringSmallBold("NO TESTS YET", 0u, 128u, 1u);
+        GUI_DisplaySmallest("EACH TODAY SESSION ENDS WITH", 8u, 20u, false, true);
+        GUI_DisplaySmallest("A TEST THAT SHOWS UP HERE", 14u, 27u, false, true);
+    } else {
+        draw_history_strip(0u,  "ACC",  0u, 40u, 100u);
+        draw_history_strip(13u, "PACE", 1u, 0u,  30u);
+        draw_history_strip(26u, "TIME", 2u, 0u,  100u); /* up to 2.0 s, lower is better */
+    }
+
+    /* Most frequent mix-ups */
+    uint8_t o = (uint8_t)sprintf(buf, "MIX-UPS:");
+    uint8_t shown = 0u;
+    uint16_t used = 0u;
+    for (uint8_t k = 0u; k < 3u; k++) {
+        uint8_t best = 0u, bi = 0u;
+        for (uint8_t i = 0u; i < CW_MIX_MAX; i++) {
+            if (!((used >> i) & 1u) && gCwLearn.mix[i].cnt > best) {
+                best = gCwLearn.mix[i].cnt;
+                bi   = i;
+            }
+        }
+        if (best < 2u) break;
+        used |= (uint16_t)(1u << bi);
+        o = (uint8_t)(o + sprintf(buf + o, " %c/%c", MORSE_ShortChar(gCwLearn.mix[bi].exp),
+                                  MORSE_ShortChar(gCwLearn.mix[bi].got)));
+        shown++;
+    }
+    if (shown == 0u) strcpy(buf, "MIX-UPS: NONE YET");
+    GUI_DisplaySmallest(buf, 2u, 41u, false, true);
+    UI_DrawFooter("*:OVRVW", "E:BACK");
 }
 
 /* ---- Progress & Per-Character Mastery Dashboard ------------------------- */
@@ -600,7 +708,7 @@ void UI_StatsRender(void)
     char buf[34];
 
     if (gTrainerUi.stats_page == 0u) {
-        UI_DrawStatusBar("STATS", "1/2", false);
+        UI_DrawStatusBar("STATS", "1/3", false);
         UI_DisplayClear();
 
         sprintf(buf, "%s LESSON %u/%u", kCourseName[c], (unsigned)les, (unsigned)lmax);
@@ -648,8 +756,13 @@ void UI_StatsRender(void)
         return;
     }
 
+    if (gTrainerUi.stats_page == 2u) {
+        render_stats_chart();
+        return;
+    }
+
     /* Page 1: Per-Character Mastery & Practice-Set Grid */
-    UI_DrawStatusBar("CHARS", "2/2", false);
+    UI_DrawStatusBar("CHARS", "2/3", false);
     UI_DisplayClear();
 
     const uint8_t vis = 5u;
@@ -676,9 +789,14 @@ void UI_StatsRender(void)
         GUI_DisplaySmallest(pat, 30u, (uint8_t)(y + 1u), false, true);
 
         if (tr > 0u) {
-            UI_DrawProgressBar(62u, (uint8_t)(y + 1u), 30u, 6u, pct);
+            UI_DrawProgressBar(62u, (uint8_t)(y + 1u), 20u, 6u, pct);
             sprintf(buf, "%3u%%", (unsigned)pct);
-            GUI_DisplaySmallest(buf, 94u, (uint8_t)(y + 1u), false, true);
+            GUI_DisplaySmallest(buf, 84u, (uint8_t)(y + 1u), false, true);
+            if (gCwLearn.rt20[si]) { /* recognition time, seconds */
+                const uint16_t ds = (uint16_t)((gCwLearn.rt20[si] * CW_RT_UNIT_MS + 50u) / 100u);
+                sprintf(buf, "%u.%u", (unsigned)(ds / 10u), (unsigned)(ds % 10u));
+                GUI_DisplaySmallest(buf, 103u, (uint8_t)(y + 1u), false, true);
+            }
         } else {
             GUI_DisplaySmallest(lock ? "LOCK" : " NEW", 76u, (uint8_t)(y + 1u), false, true);
         }
@@ -690,5 +808,5 @@ void UI_StatsRender(void)
     }
 
     UI_DrawScrollbar(1u, 39u, top, vis, clen);
-    UI_DrawFooter("M:PRAC *:OVRVW", "E:BACK");
+    UI_DrawFooter("M:PRAC *:CHART", "E:BACK");
 }

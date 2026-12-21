@@ -649,6 +649,7 @@ static void run_trainer_session(mt_mode_t mode)
 
     bool running    = true;
     bool launch_qso = false;
+    bool key_held   = true; /* ignore the key press that started this session */
     while (running) {
         const uint32_t now_us = CW_RF_NowUs();
         const uint32_t now_ms = SCHEDULER_NowMs();
@@ -726,7 +727,10 @@ static void run_trainer_session(mt_mode_t mode)
             KEY_Code_t key;
             bool is_long;
             const bool ig_side = (gCwCfg.key_input == CW_KEY_SIDE || gCwCfg.key_input == CW_KEY_BOTH);
-            if (poll_key_event(&kf, now_ms, ig_side, false, &key, &is_long)) {
+            if (key_held) {
+                const KEY_Code_t k = KEYBOARD_Poll();
+                if (k == KEY_INVALID || k == KEY_SIDE1 || k == KEY_SIDE2) key_held = false;
+            } else if (poll_key_event(&kf, now_ms, ig_side, false, &key, &is_long)) {
                 BACKLIGHT_TurnOn();
                 if (gTrainerUi.panel_open) {
                     if (key == KEY_EXIT) {
@@ -793,6 +797,8 @@ static void run_trainer_session(mt_mode_t mode)
                             MT_ActionStartOrPause(&gTrainer, now_ms);
                         else
                             MT_ActionRepeat(&gTrainer, now_ms);
+                    } else if (gTrainer.choice && key >= KEY_1 && key <= KEY_4) {
+                        MT_ActionChoose(&gTrainer, (uint8_t)(key - KEY_1), now_ms);
                     } else if (key == KEY_0) {
                         MT_ActionCyclePromptMode(&gTrainer);
                     } else if (cur_m == MT_MODE_FREE && key >= KEY_1 && key <= KEY_8) {
@@ -971,6 +977,7 @@ static void run_qsobot_session(void)
                 BACKLIGHT_TurnOn();
                 if (key == KEY_EXIT)       running = false;
                 else if (key == KEY_STAR)  QSO_RepeatLast(&gTrainerUi.qso, now_ms);
+                else if (key == KEY_0)     QSO_ToggleText(&gTrainerUi.qso);
                 else if (key == KEY_F || key == KEY_MENU) QSO_NextStation(&gTrainerUi.qso, now_ms);
                 else if (key == KEY_UP && gTrainerUi.qso.bot_wpm < 40u) {
                     gTrainerUi.qso.bot_wpm++;
@@ -1166,6 +1173,10 @@ static void handle_trx_key(KEY_Code_t key, bool is_long)
         gTrxState.vfo_alert = 0u;
         gUpdateDisplay = true;
     } else if (key == KEY_MENU) {
+        if (is_long) { /* one button to practise: hold MENU on the home screen */
+            run_trainer_session(MT_MODE_TODAY);
+            return;
+        }
         UI_MenuOpen();
         GUI_SelectNextDisplay(DISPLAY_MENU);
     }
@@ -1267,29 +1278,30 @@ static void handle_screen_key(KEY_Code_t key, bool is_long)
             return;
         }
         if (key == KEY_UP) {
-            gTrxState.hub_cursor = (uint8_t)((gTrxState.hub_cursor + 7u) % 8u);
+            gTrxState.hub_cursor = (uint8_t)((gTrxState.hub_cursor + UI_HUB_ITEMS - 1u) % UI_HUB_ITEMS);
             gUpdateDisplay = true;
             return;
         }
         if (key == KEY_DOWN) {
-            gTrxState.hub_cursor = (uint8_t)((gTrxState.hub_cursor + 1u) % 8u);
+            gTrxState.hub_cursor = (uint8_t)((gTrxState.hub_cursor + 1u) % UI_HUB_ITEMS);
             gUpdateDisplay = true;
             return;
         }
-        if (key >= KEY_1 && key <= KEY_8) {
+        if (key >= KEY_1 && key <= KEY_9) {
             gTrxState.hub_cursor = (uint8_t)(key - KEY_1);
             key = KEY_MENU;
         }
         if (key == KEY_MENU) {
             switch (gTrxState.hub_cursor) {
-                case 0: run_trainer_session(MT_MODE_GUIDED); break;
-                case 1: UI_MenuOpenView(MVIEW_TRAINER_HUB); GUI_SelectNextDisplay(DISPLAY_MENU); break;
-                case 2: run_trainer_session(MT_MODE_ECHO); break;
-                case 3: run_trainer_session(MT_MODE_GEN); break;
-                case 4: run_qsobot_session(); break;
-                case 5: run_trainer_session(MT_MODE_FREE); break;
-                case 6: gTrainerUi.stats_page = 0u; GUI_SelectNextDisplay(DISPLAY_STATS); break;
-                case 7: run_trainer_session(MT_MODE_PADDLE); break;
+                case 0: run_trainer_session(MT_MODE_TODAY); break;
+                case 1: run_trainer_session(MT_MODE_GUIDED); break;
+                case 2: UI_MenuOpenView(MVIEW_TRAINER_HUB); GUI_SelectNextDisplay(DISPLAY_MENU); break;
+                case 3: run_trainer_session(MT_MODE_ECHO); break;
+                case 4: run_trainer_session(MT_MODE_GEN); break;
+                case 5: run_qsobot_session(); break;
+                case 6: run_trainer_session(MT_MODE_FREE); break;
+                case 7: gTrainerUi.stats_page = 0u; GUI_SelectNextDisplay(DISPLAY_STATS); break;
+                case 8: run_trainer_session(MT_MODE_PADDLE); break;
             }
         }
         return;
@@ -1355,7 +1367,7 @@ static void handle_screen_key(KEY_Code_t key, bool is_long)
             return;
         }
         if (key == KEY_STAR || key == KEY_F) {
-            gTrainerUi.stats_page = gTrainerUi.stats_page ? 0u : 1u;
+            gTrainerUi.stats_page = (uint8_t)((gTrainerUi.stats_page + 1u) % 3u);
             gUpdateDisplay = true;
             return;
         }
@@ -1364,7 +1376,7 @@ static void handle_screen_key(KEY_Code_t key, bool is_long)
                 (void)MT_UnlockNextLesson();
                 gUpdateDisplay = true;
             }
-        } else {
+        } else if (gTrainerUi.stats_page == 1u) {
             uint8_t syms[MORSE_SYMBOLS], lmin, lmax;
             uint64_t smask;
             const uint8_t clen = CW_CorporaLoadCourse(gCwCfg.train.course, gCwCfg.train.licw_carousel,

@@ -46,8 +46,8 @@ static uint8_t view_item_count(menu_view_t v)
 {
     switch (v) {
         case MVIEW_CATS:         return 6u;
-        case MVIEW_TRAINER_HUB:  return 11u;
-        case MVIEW_TRAINER_OPTS: return 32u;
+        case MVIEW_TRAINER_HUB:  return 12u;
+        case MVIEW_TRAINER_OPTS: return 35u;
         case MVIEW_KEYER_AUDIO:  return 17u;
         case MVIEW_RADIO_SYS:    return 22u;
         case MVIEW_SNAPSHOTS:    return CW_SNAP_COUNT;
@@ -117,7 +117,8 @@ static void describe_item(menu_view_t view, uint8_t idx, param_desc_t *d, char *
     }
 
     if (view == MVIEW_TRAINER_HUB) {
-        static const char *const kHub[11] = {
+        static const char *const kHub[12] = {
+            "Today Session",
             "Koch Learn Char",
             "Koch Preview",
             "Koch Generator",
@@ -132,11 +133,11 @@ static void describe_item(menu_view_t view, uint8_t idx, param_desc_t *d, char *
         };
         d->label     = kHub[idx];
         d->is_action = true;
-        if (idx <= 3u)      sprintf(val_str, "L%02u", (unsigned)gCwProg.lesson[c]);
-        else if (idx <= 5u) strcpy(val_str, kSrcNames[tp->source % TSRC_COUNT]);
-        else if (idx == 6u) strcpy(val_str, kQsoStyle[tp->qso_style % 3u]);
-        else if (idx == 7u) sprintf(val_str, "%uW", (unsigned)gCwCfg.keyer.wpm);
-        else if (idx == 8u) strcpy(val_str, "TST");
+        if (idx <= 4u)      sprintf(val_str, "L%02u", (unsigned)gCwProg.lesson[c]);
+        else if (idx <= 6u) strcpy(val_str, kSrcNames[tp->source % TSRC_COUNT]);
+        else if (idx == 7u) strcpy(val_str, kQsoStyle[tp->qso_style % 3u]);
+        else if (idx == 8u) sprintf(val_str, "%uW", (unsigned)gCwCfg.keyer.wpm);
+        else if (idx == 9u) strcpy(val_str, "TST");
         else                strcpy(val_str, ">");
         return;
     }
@@ -191,6 +192,9 @@ static void describe_item(menu_view_t view, uint8_t idx, param_desc_t *d, char *
             case 29: d->label = "QSO Style";   d->val = tp->qso_style;      d->min_v = 0; d->max_v = 2;  d->step = 1; strcpy(val_str, kQsoStyle[tp->qso_style % 3u]); break;
             case 30: d->label = "QSO Diff";    d->val = tp->qso_diff;       d->min_v = 0; d->max_v = 2;  d->step = 1; strcpy(val_str, kQsoDiff[tp->qso_diff % 3u]); break;
             case 31: d->label = "Save Progr."; d->val = tp->save_progress;  d->min_v = 0; d->max_v = 1;  d->step = 1; strcpy(val_str, tp->save_progress ? "ON" : "GUEST"); break;
+            case 32: d->label = "Listen Check";d->val = gCwLearnCfg.listen_check; d->min_v = 0; d->max_v = 1; d->step = 1; strcpy(val_str, gCwLearnCfg.listen_check ? "ON" : "OFF"); break;
+            case 33: d->label = "Auto Pace";   d->val = gCwLearnCfg.auto_pace;    d->min_v = 0; d->max_v = 1; d->step = 1; strcpy(val_str, gCwLearnCfg.auto_pace ? "ON" : "OFF"); break;
+            case 34: d->label = "QSO Text";    d->val = gCwLearnCfg.qso_text;     d->min_v = 0; d->max_v = 1; d->step = 1; strcpy(val_str, gCwLearnCfg.qso_text ? "SHOW" : "HIDE"); break;
             default: d->label = ""; break;
         }
         return;
@@ -256,7 +260,7 @@ static menu_action_t apply_edit_value(menu_view_t view, uint8_t idx, int32_t v)
 
     if (view == MVIEW_TRAINER_OPTS) {
         switch (idx) {
-            case 0:  tp->course = (uint8_t)v; break;
+            case 0:  tp->course = (uint8_t)v; CW_StoreSelectCourse(tp->course); break;
             case 1:  tp->licw_carousel = (uint8_t)v; break;
             case 2:  MT_SetLesson((uint8_t)v); break;
             case 3:  tp->source = (uint8_t)v; break;
@@ -288,6 +292,9 @@ static menu_action_t apply_edit_value(menu_view_t view, uint8_t idx, int32_t v)
             case 29: tp->qso_style = (uint8_t)v; break;
             case 30: tp->qso_diff = (uint8_t)v; break;
             case 31: tp->save_progress = (uint8_t)v; break;
+            case 32: gCwLearnCfg.listen_check = (uint8_t)v; break;
+            case 33: gCwLearnCfg.auto_pace = (uint8_t)v; break;
+            case 34: gCwLearnCfg.qso_text = (uint8_t)v; break;
             default: break;
         }
     } else if (view == MVIEW_KEYER_AUDIO) {
@@ -617,6 +624,12 @@ menu_action_t UI_MenuHandleKey(KEY_Code_t key, bool long_press, uint8_t *arg_out
         if (key == KEY_MENU) {
             gMenuState.editing = false;
             (void)CW_StoreSaveSettings();
+            if (v == MVIEW_TRAINER_OPTS && gMenuState.cursor == 0u) {
+                (void)CW_StoreSaveProgress(); /* each course keeps its own score */
+                (void)CW_StoreSaveLearn();
+            } else if (v == MVIEW_TRAINER_OPTS && gMenuState.cursor >= 32u) {
+                (void)CW_StoreSaveLearnCfg();
+            }
             flash_msg("SAVED");
             return MACT_NONE;
         }
@@ -679,17 +692,18 @@ menu_action_t UI_MenuHandleKey(KEY_Code_t key, bool long_press, uint8_t *arg_out
     if (v == MVIEW_TRAINER_HUB) {
         gMenuState.saved_hub_cursor = gMenuState.cursor;
         switch (gMenuState.cursor) {
-            case 0:  if (arg_out) *arg_out = MT_MODE_KOCH_LEARN;   return MACT_LAUNCH_TRAINER;
-            case 1:  if (arg_out) *arg_out = MT_MODE_KOCH_PREVIEW; return MACT_LAUNCH_TRAINER;
-            case 2:  if (arg_out) *arg_out = MT_MODE_KOCH_GEN;     return MACT_LAUNCH_TRAINER;
-            case 3:  if (arg_out) *arg_out = MT_MODE_KOCH_ECHO;    return MACT_LAUNCH_TRAINER;
-            case 4:  if (arg_out) *arg_out = MT_MODE_ECHO;         return MACT_LAUNCH_TRAINER;
-            case 5:  if (arg_out) *arg_out = MT_MODE_GEN;          return MACT_LAUNCH_TRAINER;
-            case 6:  return MACT_LAUNCH_QSOBOT;
-            case 7:  if (arg_out) *arg_out = MT_MODE_FREE;         return MACT_LAUNCH_TRAINER;
-            case 8:  if (arg_out) *arg_out = MT_MODE_PADDLE;       return MACT_LAUNCH_TRAINER;
-            case 9:  gMenuState.view = MVIEW_TRAINER_OPTS; gMenuState.cursor = 0u; return MACT_NONE;
-            case 10: gMenuState.view = MVIEW_SNAPSHOTS;    gMenuState.cursor = 0u; return MACT_NONE;
+            case 0:  if (arg_out) *arg_out = MT_MODE_TODAY;        return MACT_LAUNCH_TRAINER;
+            case 1:  if (arg_out) *arg_out = MT_MODE_KOCH_LEARN;   return MACT_LAUNCH_TRAINER;
+            case 2:  if (arg_out) *arg_out = MT_MODE_KOCH_PREVIEW; return MACT_LAUNCH_TRAINER;
+            case 3:  if (arg_out) *arg_out = MT_MODE_KOCH_GEN;     return MACT_LAUNCH_TRAINER;
+            case 4:  if (arg_out) *arg_out = MT_MODE_KOCH_ECHO;    return MACT_LAUNCH_TRAINER;
+            case 5:  if (arg_out) *arg_out = MT_MODE_ECHO;         return MACT_LAUNCH_TRAINER;
+            case 6:  if (arg_out) *arg_out = MT_MODE_GEN;          return MACT_LAUNCH_TRAINER;
+            case 7:  return MACT_LAUNCH_QSOBOT;
+            case 8:  if (arg_out) *arg_out = MT_MODE_FREE;         return MACT_LAUNCH_TRAINER;
+            case 9:  if (arg_out) *arg_out = MT_MODE_PADDLE;       return MACT_LAUNCH_TRAINER;
+            case 10: gMenuState.view = MVIEW_TRAINER_OPTS; gMenuState.cursor = 0u; return MACT_NONE;
+            case 11: gMenuState.view = MVIEW_SNAPSHOTS;    gMenuState.cursor = 0u; return MACT_NONE;
             default: return MACT_NONE;
         }
     }

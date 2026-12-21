@@ -21,7 +21,7 @@
                 "ENABLE_FEAT_F4HWN_MULTIBOOT_OVERLAY": true,
                 "ENABLE_FEAT_F4HWN_FW_ASSETS": true,
                 "EDITION_STRING": "CW",
-                "VERSION_STRING": "v1.0.0",
+                "VERSION_STRING": "v1.1.0",
                 "TARGET": "k1cw"
             }
         }

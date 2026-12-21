@@ -205,6 +205,73 @@ typedef struct {
 extern cw_settings_t gCwCfg;
 extern cw_progress_t gCwProg;
 
+/* ---- Learning record ------------------------------------------------------
+ * Everything added after v1.0.0 lives in its OWN flash sectors. The settings and
+ * progress records above must keep their exact v1 layout: v1.0.0 rejects a longer
+ * record and would start again from lesson 2, so never append fields to them. */
+#define CW_MIX_MAX    12u
+#define CW_HIST_MAX   32u
+#define CW_RT_UNIT_MS 20u
+
+/* One course's mastery window while another course is active */
+typedef struct {
+    uint64_t win;
+    uint32_t newest_win;
+    uint8_t  win_n;
+    uint8_t  newest_n;
+    uint8_t  rsv[2];
+} cw_window_t;
+
+typedef struct {
+    uint8_t exp;                       /* symbol that was sent (0 = free entry) */
+    uint8_t got;                       /* symbol the learner answered */
+    uint8_t cnt;
+} cw_mixup_t;
+
+/* Result of one speed test */
+typedef struct {
+    uint8_t acc_pct;
+    uint8_t pace_wpm;
+    uint8_t rt20;                      /* mean recognition time, 20 ms units */
+    uint8_t cpm;                       /* characters copied right per minute */
+} cw_hist_t;
+
+typedef struct {
+    cw_window_t park[5];               /* windows of the courses that are not active */
+    uint32_t    prog_prompts;          /* gCwProg.total_prompts when this was saved */
+    uint16_t    today_serial;          /* finished Today sessions (review clock) */
+    uint16_t    hist_n;                /* speed tests ever taken */
+    uint16_t    qso_asked;
+    uint16_t    qso_right;
+    uint16_t    pace_bits;             /* last multi-character answers, 1 = right */
+    uint8_t     pace_n;
+    uint8_t     win_course;            /* course that owns gCwProg.win */
+    uint8_t     recent[MORSE_SYMBOLS]; /* last 8 first tries per symbol, 1 = right */
+    uint8_t     recent_n[MORSE_SYMBOLS];
+    uint8_t     rt20[MORSE_SYMBOLS];   /* mean recognition time (0 = not measured) */
+    uint8_t     box[MORSE_SYMBOLS];    /* review box 0..5 */
+    uint8_t     seen[MORSE_SYMBOLS];   /* review clock at last review (0 = never) */
+    cw_mixup_t  mix[CW_MIX_MAX];
+    cw_hist_t   hist[CW_HIST_MAX];     /* ring, newest at (hist_n - 1) % CW_HIST_MAX */
+} cw_learn_t;
+
+/* Preferences added after v1.0.0 (own sectors, saved even in Guest mode) */
+typedef struct {
+    uint8_t listen_check;              /* 1 = some prompts are answered on keys 1-4 */
+    uint8_t auto_pace;                 /* 1 = pace follows your results */
+    uint8_t qso_text;                  /* 1 = QSO Bot shows the other station's text */
+    uint8_t rsv[5];
+} cw_learn_cfg_t;
+
+extern cw_learn_t     gCwLearn;
+extern cw_learn_cfg_t gCwLearnCfg;
+
+/* 1 KiB text buffer shared by the File Player and the USB text upload */
+#define CW_FILE_BUF_SIZE 1024u
+extern char    gCwFileBuf[CW_FILE_BUF_SIZE];
+extern bool    gCwFileBusy;            /* upload running: File Player must not touch it */
+extern uint8_t gCwFileGen;             /* changes whenever the buffer was overwritten */
+
 /* Global helpers */
 uint32_t CW_Crc32(const void *data, uint32_t len);
 uint16_t CW_GetBreakInMs(uint8_t idx);
@@ -216,6 +283,9 @@ void CW_StoreDefaultProgress(cw_progress_t *prog);
 void CW_StoreInit(void);
 bool CW_StoreSaveSettings(void);
 bool CW_StoreSaveProgress(void);
+bool CW_StoreSaveLearn(void);
+bool CW_StoreSaveLearnCfg(void);
+void CW_StoreSelectCourse(uint8_t course); /* swap in that course's mastery window */
 void CW_StoreResetProgress(void);
 void CW_StoreFactoryReset(void);
 void CW_StoreSyncDriverShim(void);

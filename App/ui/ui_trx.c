@@ -458,15 +458,16 @@ void UI_TrxBlitTunerLive(void)
 /* ---- Quick Mode Hub (F+1) ----------------------------------------------- */
 void UI_TrxRenderHub(void)
 {
-    static const char *const kHubItems[8] = {
-        "1 Guided Course",
-        "2 Koch Trainer",
-        "3 Echo Trainer",
-        "4 CW Generator",
-        "5 QSO Bot",
-        "6 Free Keyer",
-        "7 Progress/Stat",
-        "8 Paddle Check"
+    static const char *const kHubItems[UI_HUB_ITEMS] = {
+        "1 Today",
+        "2 Guided Course",
+        "3 Koch Trainer",
+        "4 Echo Trainer",
+        "5 CW Generator",
+        "6 QSO Bot",
+        "7 Free Keyer",
+        "8 Progress/Stat",
+        "9 Paddle Check"
     };
     static const char *const kCourseTag[5] = { "M32", "LCW", "CWA", "LIC", "CST" };
     static const char *const kQsoTag[3]    = { "STD", "SOT", "CNT" };
@@ -474,7 +475,7 @@ void UI_TrxRenderHub(void)
     UI_DrawStatusBar("MODE HUB", "NO RF", false);
     UI_DisplayClear();
 
-    const uint8_t total = 8u;
+    const uint8_t total = UI_HUB_ITEMS;
     const uint8_t vis   = 5u;
     uint8_t cur = gTrxState.hub_cursor;
     if (cur >= total) cur = 0u;
@@ -487,17 +488,18 @@ void UI_TrxRenderHub(void)
         const bool sel = (idx == cur);
         char right[8] = "";
         switch (idx) {
-            case 0:
+            case 0: strcpy(right, "8 MIN"); break;
+            case 1:
                 if ((gCwProg.once & CW_ONCE_EXPLORE) == 0u) strcpy(right, "GO!");
                 else sprintf(right, "L%02u", (unsigned)gCwProg.lesson[c]);
                 break;
-            case 1: strcpy(right, kCourseTag[c]); break;
-            case 2: sprintf(right, "%2uW", (unsigned)gCwCfg.train.listen_wpm); break;
-            case 3: sprintf(right, "%2uW", (unsigned)gCwCfg.train.listen_wpm); break;
-            case 4: strcpy(right, kQsoTag[gCwCfg.train.qso_style % 3u]); break;
-            case 5: sprintf(right, "%2uW", (unsigned)gCwCfg.keyer.wpm); break;
-            case 6: sprintf(right, "%2u%%", (unsigned)MT_GetWindowPct()); break;
-            case 7: strcpy(right, "TST"); break;
+            case 2: strcpy(right, kCourseTag[c]); break;
+            case 3:
+            case 4: sprintf(right, "%2uW", (unsigned)gCwCfg.train.listen_wpm); break;
+            case 5: strcpy(right, kQsoTag[gCwCfg.train.qso_style % 3u]); break;
+            case 6: sprintf(right, "%2uW", (unsigned)gCwCfg.keyer.wpm); break;
+            case 7: sprintf(right, "%2u%%", (unsigned)MT_GetWindowPct()); break;
+            case 8: strcpy(right, "TST"); break;
         }
         UI_PrintStringSmallNormal(kHubItems[idx], 2u, 0u, i);
         const uint8_t rw = (uint8_t)(strlen(right) * 4u);
@@ -506,7 +508,7 @@ void UI_TrxRenderHub(void)
             UI_InvertRect(1u, (uint8_t)(i * 8u), 123u, 8u);
     }
     UI_DrawScrollbar(1u, 39u, top, vis, total);
-    UI_DrawFooter("1-8/M:START", "E:TRX");
+    UI_DrawFooter("1-9/M:START", "E:TRX");
 }
 
 /* ---- CW Memories Quick Popup (F+2) -------------------------------------- */

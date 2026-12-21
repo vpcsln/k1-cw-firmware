@@ -19,6 +19,7 @@ typedef enum {
     QSO_ST_BOT_CQ,      /* Bot calling CQ */
     QSO_ST_WAIT_CALL,   /* User answers bot CQ */
     QSO_ST_BOT_EXCH1,   /* Bot sends RST + Name/QTH (or Ref/Zone) */
+    QSO_ST_ASK,         /* Copy check: user keys the name, QTH and report they heard */
     QSO_ST_WAIT_EXCH1,  /* User sends RST + Info */
     QSO_ST_BOT_EXCH2,   /* Bot sends Rig/Ant/WX (Standard) or TU 73 (SOTA/Contest) */
     QSO_ST_WAIT_EXCH2,  /* User sends Rig/73 */
@@ -47,6 +48,15 @@ typedef struct {
     char        bot_ref[12];
     uint16_t    bot_serial;
     bool        is_sota;
+    char        bot_rst[4];
+
+    /* Copy check */
+    uint8_t     ask_idx;        /* 0=name, 1=QTH, 2=report */
+    uint8_t     ask_try;
+    uint8_t     ask_cnt;
+    uint8_t     ask_ok;         /* right at the first try */
+    bool        call_known;     /* user has answered: the call may be shown */
+    bool        show_text;
 
     /* Last bot transmission & user input accumulation */
     char        last_bot_tx[64];
@@ -70,6 +80,7 @@ void     QSO_OnUserSym(qso_bot_t *q, uint8_t sym, uint32_t now_ms);
 void     QSO_OnUserWordGap(qso_bot_t *q, uint32_t now_ms);
 void     QSO_RepeatLast(qso_bot_t *q, uint32_t now_ms);
 void     QSO_NextStation(qso_bot_t *q, uint32_t now_ms);
+void     QSO_ToggleText(qso_bot_t *q);
 
 /* Step bot state machine & local audio player. Returns desired sidetone Hz (0 = silent). */
 uint16_t QSO_Step(qso_bot_t *q, uint32_t now_ms, bool user_key_down);

@@ -6,6 +6,7 @@
 #include "cw/cw_storage.h"
 #include "cw/morse_tables.h"
 #include "driver/keyboard.h"
+#include "trainer/cw_corpora.h"
 #include "trainer/morse_trainer.h"
 #include "trainer/qso_bot.h"
 #include "ui/ui.h"
@@ -330,6 +331,89 @@ int main(void)
     gTrxState.scan_cursor = 33u;
     gScreenToDisplay = DISPLAY_TUNER;
     snap("26_cw_tuner_bandscan");
+
+    /* 27-34. Today session, listening check, chart, QSO copy check */
+    CW_StoreInit();
+    gCwCfg.train.course = CW_COURSE_M32;
+    gCwProg.lesson[0]   = 5u;
+    gCwProg.win_n = 50u; gCwProg.win = 0x3CFFFFFF0FFull;
+    gCwLearn.recent_n[MORSE_Index('U')] = 6u;
+    gCwLearn.recent[MORSE_Index('U')]   = 0x25u;
+    gCwLearn.rt20[MORSE_Index('M')] = 27u; gCwLearn.rt20[MORSE_Index('K')] = 41u;
+    gCwLearn.rt20[MORSE_Index('R')] = 55u; gCwLearn.rt20[MORSE_Index('S')] = 38u;
+    gCwLearn.rt20[MORSE_Index('U')] = 88u;
+    static const uint8_t kKnown[5] = { 'M', 'K', 'R', 'S', 'U' };
+    for (uint8_t i = 0u; i < 5u; i++) {
+        gCwProg.tries[MORSE_Index(kKnown[i])] = 100u;
+        gCwProg.right[MORSE_Index(kKnown[i])] = (uint8_t)(85u - 5u * i);
+    }
+    MT_Start(&gTrainer, MT_MODE_TODAY, 5u, 20000u);
+    gTrainer.t_block = TB_LESSON; gTrainer.t_cnt = 5u;
+    strcpy(gTrainer.step_title, "LESSON 5 74%");
+    strcpy(gTrainer.hint_line, "WORK ON U TO PASS");
+    gTrainer.prompt[0] = 'S'; gTrainer.prompt[1] = 'U'; gTrainer.prompt_len = 2u;
+    gTrainer.state = MT_ST_THINK;
+    gTrainerUi.live_dit = gTrainerUi.live_dah = false;
+    gScreenToDisplay = DISPLAY_TRAINER;
+    snap("27_today_lesson");
+
+    gTrainer.prompt[0] = 'S'; gTrainer.prompt_len = 1u;
+    gTrainer.choice = true;
+    gTrainer.ch_opt[0] = 'U'; gTrainer.ch_opt[1] = 'S'; gTrainer.ch_opt[2] = 'R'; gTrainer.ch_opt[3] = MORSE_SK;
+    snap("28_today_listening_check");
+    gTrainer.choice = false;
+
+    gTrainer.state = MT_ST_FEEDBACK; gTrainer.verdict = MT_VERDICT_RIGHT; gTrainer.rt_ms = 540u;
+    gTrainer.reveal_prompt = true;
+    snap("29_today_recognition_time");
+
+    gTrainer.state = MT_ST_PAUSED; gTrainer.reveal_prompt = false;
+    snap("30_today_paused");
+
+    gTrainer.sess_done = 82u; gTrainer.sess_right = 70u;
+    gTrainer.t_test_all = 14u; gTrainer.t_test_ok = 12u; gTrainer.t_block = TB_DONE;
+    gTrainer.t_result = (cw_hist_t){ .acc_pct = 85u, .pace_wpm = 11u, .rt20 = 39u, .cpm = 12u };
+    strcpy(gTrainer.step_title, "TODAY DONE!");
+    MT_ComputeRecommendation(&gTrainer);
+    gTrainer.state = MT_ST_SUMMARY;
+    snap("31_today_summary");
+
+    gScreenToDisplay = DISPLAY_STATS;
+    gTrainerUi.stats_page = 2u;
+    gCwLearn.hist_n = 0u;
+    snap("32_stats_chart_empty");
+    for (uint8_t i = 0u; i < 26u; i++)
+        gCwLearn.hist[gCwLearn.hist_n++ % CW_HIST_MAX] = (cw_hist_t){
+            .acc_pct = (uint8_t)(62u + i + (i * 7u) % 11u), .pace_wpm = (uint8_t)(10u + i / 4u),
+            .rt20 = (uint8_t)(92u - 2u * i - (i * 5u) % 9u), .cpm = 12u };
+    gCwLearn.mix[0] = (cw_mixup_t){ 'S', 'U', 7u };
+    gCwLearn.mix[1] = (cw_mixup_t){ 'K', 'R', 4u };
+    snap("33_stats_chart");
+    gTrainerUi.stats_page = 1u; gTrainerUi.stats_cursor = 0u;
+    snap("34_stats_chars_time");
+
+    gScreenToDisplay = DISPLAY_QSOBOT;
+    QSO_Start(&gTrainerUi.qso, QSO_STYLE_STANDARD, QSO_DIFF_EASY, 3u, 30000u);
+    strcpy(gTrainerUi.qso.last_bot_tx, "N0CALL DE DL1ABC R GM UR 579");
+    strcpy(gTrainerUi.qso.bot_call, "DL1ABC");
+    strcpy(gTrainerUi.qso.bot_name, "HANS"); strcpy(gTrainerUi.qso.bot_qth, "ZURICH");
+    strcpy(gTrainerUi.qso.bot_rst, "579"); strcpy(gTrainerUi.qso.bot_rig, "KX3");
+    gTrainerUi.qso.call_known = true;
+    gTrainerUi.qso.stage = QSO_ST_ASK;
+    strcpy(gTrainerUi.qso.status_msg, "KEY THE PLACE");
+    strcpy(gTrainerUi.qso.hint_msg, "RIGHT: HANS");
+    strcpy(gTrainerUi.qso.user_buf, "ZUR"); gTrainerUi.qso.user_len = 3u;
+    snap("35_qso_copy_check");
+    gTrainerUi.qso.stage = QSO_ST_DONE; gTrainerUi.qso.user_len = 0u;
+    gTrainerUi.qso.ask_cnt = 3u; gTrainerUi.qso.ask_ok = 2u; gTrainerUi.qso.qsos_this_session = 1u;
+    strcpy(gTrainerUi.qso.status_msg, "QSO COMPLETE! 73");
+    strcpy(gTrainerUi.qso.hint_msg, "COPIED 2 OF 3");
+    snap("36_qso_done");
+
+    UI_MenuOpenView(MVIEW_TRAINER_OPTS);
+    gMenuState.cursor = 34u;
+    gScreenToDisplay = DISPLAY_MENU;
+    snap("37_new_options");
 
     return 0;
 }
