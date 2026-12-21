@@ -13,22 +13,26 @@ cd "$(dirname "$0")"
 
 ./tools/check-protected.sh
 
-if [[ "$(docker images -q "$IMAGE")" == "" ]]; then
-  echo "Building Docker image $IMAGE..."
-  docker build -q -t "$IMAGE" . >/dev/null
+# K1CW_NATIVE=1 builds with the arm-none-eabi-gcc, cmake and ninja in PATH
+# instead of the Docker image. Releases are built with Docker.
+if [[ "${K1CW_NATIVE:-0}" == "1" ]]; then
+  runner=()
+else
+  if [[ "$(docker images -q "$IMAGE")" == "" ]]; then
+    echo "Building Docker image $IMAGE..."
+    docker build -q -t "$IMAGE" . >/dev/null
+  fi
+  runner=(docker run --rm)
+  if [[ "$(uname -s)" == Linux ]]; then
+    runner+=(-u "$(id -u):$(id -g)")
+  fi
+  runner+=(-v "$PWD":/src -w /src "$IMAGE")
 fi
-
-docker_user_arg=()
-case "$(uname -s)" in
-  Linux) docker_user_arg=(-u "$(id -u):$(id -g)") ;;
-esac
 
 log_file="$(mktemp)"
 trap 'rm -f "$log_file"' EXIT
 
-docker run --rm \
-  "${docker_user_arg[@]}" \
-  -v "$PWD":/src -w /src "$IMAGE" \
+"${runner[@]}" \
   bash -c 'arm-none-eabi-gcc --version | head -n 1 &&
            cmake --fresh --preset "$1" "${@:2}" &&
            cmake --build --preset "$1" -j' \

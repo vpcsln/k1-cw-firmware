@@ -16,6 +16,8 @@ You need Docker. The first build downloads the Arm compiler into an image, which
 
 The script stops if a limit is exceeded or a protected file was changed.
 
+If you already have `arm-none-eabi-gcc` 13.3, CMake and Ninja, `K1CW_NATIVE=1 ./compile-firmware.sh CW` builds without Docker. Releases are built with Docker.
+
 | Resource | v1.1.0 | Limit |
 | :--- | ---: | ---: |
 | Firmware image | 106,060 B | 120,832 B |

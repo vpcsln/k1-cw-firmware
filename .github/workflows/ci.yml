@@ -8,6 +8,13 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  ARM_GCC: 13.3.rel1   # the version in the Dockerfile
+
 jobs:
   tests:
     runs-on: ubuntu-latest
@@ -15,15 +22,32 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: Run the test suites and render the screens
-        run: make -C tests all
+        run: make -C tests -j2 all
 
   firmware:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
+      - name: Cached Arm compiler
+        id: gcc
+        uses: actions/cache@v6
+        with:
+          path: ~/arm-gcc
+          key: arm-gcc-${{ env.ARM_GCC }}-x86_64-1
+      - name: Download the Arm compiler
+        if: steps.gcc.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p ~/arm-gcc
+          curl -fsSL "https://armkeil.blob.core.windows.net/developer/Files/downloads/gnu/$ARM_GCC/binrel/arm-gnu-toolchain-$ARM_GCC-x86_64-arm-none-eabi.tar.xz" |
+            tar -xJ -C ~/arm-gcc --strip-components=1 \
+              --exclude='*/share/*' --exclude='*-gdb*' --exclude='*/f951' --exclude='*/cc1plus' \
+              --exclude='*/thumb/v7*' --exclude='*/thumb/v8*' --exclude='*/arm/v*'
       - name: Build the firmware
-        run: ./compile-firmware.sh CW
+        run: |
+          export PATH="$HOME/arm-gcc/bin:$PATH"
+          command -v ninja >/dev/null || sudo apt-get install -y -q ninja-build
+          K1CW_NATIVE=1 ./compile-firmware.sh CW
       - uses: actions/upload-artifact@v7
         with:
           name: k1cw
