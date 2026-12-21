@@ -2,6 +2,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "cw/cw_rx_dsp.h"
 #include "cw/cw_storage.h"
 #include "cw/morse_tables.h"
 #include "driver/keyboard.h"
@@ -59,15 +60,27 @@ int main(void)
     SIM_SaveLcdPpm("screenshots/01_welcome.ppm");
     printf("Rendered screenshots/01_welcome.ppm\n");
 
-    /* 2. CW Transceiver Home (active RX & TX decode + signal meter) */
+    /* 2. CW Transceiver Home (active RX & TX decode + live 13-bin CWT spectrum) */
     memset(&gTrxState, 0, sizeof(gTrxState));
     CW_DecInit(&gTrxState.dec, 20u);
-    gTrxState.dec.rx_inited   = true;
-    gTrxState.dec.rx_down     = true;
-    gTrxState.dec.rx_rssi_hdb = 162u;
-    gTrxState.dec.rx_noise_q8 = 110 << 8;
-    gTrxState.dec.rx_thr_hdb  = 126u;
-    gTrxState.dec.rx_dit_ms   = 55u;
+    CW_RxDspInit(&gCwRxDsp, gCwCfg.pitch_hz);
+    static const uint8_t kCwtBars[CW_DSP_BINS] = { 1, 1, 2, 1, 3, 9, 15, 8, 2, 1, 2, 1, 1 };
+    static const uint8_t kCwtPk[CW_DSP_BINS]   = { 1, 1, 2, 2, 5, 11, 15, 10, 3, 1, 2, 1, 1 };
+    memcpy(gCwRxDsp.bars, kCwtBars, sizeof(kCwtBars));
+    memcpy(gCwRxDsp.peak_bars, kCwtPk, sizeof(kCwtPk));
+    gCwRxDsp.carrier_present    = true;
+    gCwRxDsp.tone_at_pitch      = true;
+    gCwRxDsp.zero_beat_lock     = true;
+    gCwRxDsp.carrier_hold_ticks = 40u;
+    gCwRxDsp.held_offset_hz     = -5;
+    gCwRxDsp.peak_snr_hdb       = 36u;
+    gTrxState.dec.rx_inited     = true;
+    gTrxState.dec.rx_audio_mode = true;
+    gTrxState.dec.rx_down       = true;
+    gTrxState.dec.rx_rssi_hdb   = 162u;
+    gTrxState.dec.rx_noise_q8   = 110 << 8;
+    gTrxState.dec.rx_thr_hdb    = 126u;
+    gTrxState.dec.rx_dit_ms     = 55u;
     strcpy(gTrxState.dec.rx_pat, "-.-.");
     strcpy(gTrxState.dec.rx_text, "CQ CQ DE OE1WKL OE1WKL PSE K");
     gTrxState.dec.rx_len = (uint8_t)strlen(gTrxState.dec.rx_text);
@@ -204,7 +217,7 @@ int main(void)
 
     /* 18. On-Radio Text Editor (Callsign / Memory) */
     UI_MenuOpenView(MVIEW_RADIO_SYS);
-    gMenuState.cursor = 9u; /* My Call */
+    gMenuState.cursor = 10u; /* My Call */
     UI_MenuHandleKey(KEY_MENU, false, &arg);
     gMenuState.text_pos = 2u;
     gScreenToDisplay = DISPLAY_MENU;
@@ -287,6 +300,36 @@ int main(void)
     gTrainerUi.live_dit = false;
     gTrainerUi.live_dah = false;
     snap("24_echo_erased");
+
+    /* 25. Dedicated CW Audio Pan-Tuner (Off-Center Carrier + Zero-Beat Guide) */
+    gCwCfg.freq_10hz = 14405000u;
+    gCwCfg.step_idx  = 2u; /* 50 Hz */
+    gTrxState.scan_active = false;
+    gTrxState.dec.rx_inited   = true;
+    gTrxState.dec.rx_rssi_hdb = 158u;
+    static const uint8_t kTunBars[CW_DSP_BINS] = { 1, 1, 1, 2, 1, 2, 3, 8, 15, 9, 2, 1, 1 };
+    static const uint8_t kTunPk[CW_DSP_BINS]   = { 1, 1, 2, 2, 2, 3, 4, 11, 15, 11, 4, 1, 1 };
+    memcpy(gCwRxDsp.bars, kTunBars, sizeof(kTunBars));
+    memcpy(gCwRxDsp.peak_bars, kTunPk, sizeof(kTunPk));
+    gCwRxDsp.carrier_present    = true;
+    gCwRxDsp.zero_beat_lock     = false;
+    gCwRxDsp.carrier_hold_ticks = 60u;
+    gCwRxDsp.held_offset_hz     = 145;
+    gCwRxDsp.peak_snr_hdb       = 32u;
+    gScreenToDisplay = DISPLAY_TUNER;
+    snap("25_cw_tuner_live");
+
+    /* 26. +/-16 kHz RF Band-Scan Panadapter Snapshot */
+    gTrxState.scan_active     = true;
+    gTrxState.scan_start_10hz = 14403400u;
+    for (uint8_t i = 0u; i < 64u; i++)
+        gTrxState.scan_rssi[i] = (uint16_t)(98u + (i & 3u));
+    gTrxState.scan_rssi[14] = 136u; gTrxState.scan_rssi[15] = 154u; gTrxState.scan_rssi[16] = 134u;
+    gTrxState.scan_rssi[32] = 128u; gTrxState.scan_rssi[33] = 172u; gTrxState.scan_rssi[34] = 148u;
+    gTrxState.scan_rssi[49] = 122u; gTrxState.scan_rssi[50] = 142u; gTrxState.scan_rssi[51] = 120u;
+    gTrxState.scan_cursor = 33u;
+    gScreenToDisplay = DISPLAY_TUNER;
+    snap("26_cw_tuner_bandscan");
 
     return 0;
 }

@@ -5,6 +5,7 @@
 #include "py32f0xx.h"
 
 #include "cw/cw_rf.h"
+#include "cw/cw_rx_dsp.h"
 #include "cw/cw_storage.h"
 #include "driver/crc.h"
 #include "driver/mb_flash.h"
@@ -337,6 +338,28 @@ static void handle_ascii_cmd(const char *cmd)
         } else if (strcmp(cmd, "!RESETPROG") == 0) {
             CW_StoreResetProgress();
             send_str("OK PROG RESET\r\n");
+        } else if (strcmp(cmd, "!DSP") == 0) {
+            const int16_t dbm = CW_RF_RssiToDbm(gTrxState.dec.rx_rssi_hdb, gCwCfg.freq_10hz);
+            sprintf(rep, "OK PEAK=%u OFF=%+d SNR=%u LOCK=%u RSSI=%d\r\n",
+                    (unsigned)gCwRxDsp.held_peak_hz,
+                    (int)gCwRxDsp.held_offset_hz,
+                    (unsigned)(gCwRxDsp.peak_snr_hdb / 2u),
+                    gCwRxDsp.zero_beat_lock ? 1u : 0u,
+                    (int)dbm);
+            send_str(rep);
+        } else if (strcmp(cmd, "!ZBT") == 0) {
+            gUsbCatReq.zbt_pending = true;
+            send_str("OK ZBT\r\n");
+        } else if (strcmp(cmd, "!JACK") == 0) {
+            cw_hw_diag_t d;
+            const bool mic_on = CW_RF_IsMicActive();
+            CW_RF_ReadDiag(mic_on, &d);
+            sprintf(rep, "OK JACK=%u SIDE=%u PTT=%u ARM=%u MIC=%u R64=%u PEAK=%u\r\n",
+                    (unsigned)d.jack_raw, (unsigned)d.side_raw,
+                    d.ptt_raw ? 1u : 0u, d.jack_armed ? 1u : 0u,
+                    mic_on ? 1u : 0u,
+                    (unsigned)d.reg64_amp, (unsigned)d.reg64_peak);
+            send_str(rep);
         } else {
             send_str("ERR UNKNOWN\r\n");
         }
@@ -401,9 +424,29 @@ static void handle_ascii_cmd(const char *cmd)
         if (s > 15u) s = 15u;
         sprintf(rep, "SM0%04u;", (unsigned)s);
         send_str(rep);
+    } else if (strcmp(cmd, "RT") == 0) {
+        send_str(gCwCfg.rit_en ? "RT1;" : "RT0;");
+    } else if (strcmp(cmd, "RT0") == 0 || strcmp(cmd, "RT1") == 0) {
+        gCwCfg.rit_en = (cmd[2] == '1') ? 1u : 0u;
+        if (!gCwCfg.rit_en) gCwCfg.rit_10hz = 0;
+        gUsbCatReq.freq_changed = true;
+    } else if (strcmp(cmd, "RC") == 0) {
+        gCwCfg.rit_10hz = 0;
+        gUsbCatReq.freq_changed = true;
+    } else if (strcmp(cmd, "RU") == 0 || strcmp(cmd, "RD") == 0) {
+        int32_t r = (int32_t)gCwCfg.rit_10hz + ((cmd[1] == 'U') ? 1 : -1);
+        if (r < -200) r = -200;
+        if (r >  200) r =  200;
+        gCwCfg.rit_10hz = (int16_t)r;
+        gUsbCatReq.freq_changed = true;
     } else if (strcmp(cmd, "IF") == 0) {
-        sprintf(rep, "IF%011u     +0000000000%u3000000 ;",
+        const int16_t  rhz  = (int16_t)(gCwCfg.rit_10hz * 10);
+        const uint16_t rabs = (uint16_t)((rhz < 0) ? -rhz : rhz);
+        sprintf(rep, "IF%011u     %c%04u%u00000%u3000000 ;",
                 (unsigned)(gCwCfg.freq_10hz * 10u),
+                (rhz < 0) ? '-' : '+',
+                (unsigned)rabs,
+                gCwCfg.rit_en ? 1u : 0u,
                 gTrxState.in_tx ? 1u : 0u);
         send_str(rep);
     }

@@ -6,6 +6,9 @@ Addresses the radio strictly via /dev/serial/by-id/ (or $K1_PORT).
 Supports:
   - info            : read firmware version, multiboot slot/bank, callsign, freq, WPM
   - stats           : read and display Morse trainer progress & statistics
+  - dsp             : read live RX Goertzel DSP peak pitch, offset, SNR, lock & RSSI
+  - zbt             : trigger one-touch Auto-Zero-Beat onto incoming CW carrier
+  - jack            : read live 3.5mm TRS paddle, SIDE1/2, PTT & BK4829 REG_64 telemetry
   - set-call CALL   : program operator callsign
   - set-mem N TEXT  : program CW memory slot N (1..8)
   - upload-text F   : upload a plain-text practice file (up to 1020 B) to File Player
@@ -156,6 +159,9 @@ def main():
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("info")
     sub.add_parser("stats")
+    sub.add_parser("dsp")
+    sub.add_parser("zbt")
+    sub.add_parser("jack")
     p_call = sub.add_parser("set-call")
     p_call.add_argument("callsign")
     p_mem = sub.add_parser("set-mem")
@@ -175,6 +181,12 @@ def main():
             print(send_cmd(port, "!INFO"))
         elif args.cmd == "stats":
             print(send_cmd(port, "!STATS"))
+        elif args.cmd == "dsp":
+            print(send_cmd(port, "!DSP"))
+        elif args.cmd == "zbt":
+            print(send_cmd(port, "!ZBT"))
+        elif args.cmd == "jack":
+            print(send_cmd(port, "!JACK"))
         elif args.cmd == "set-call":
             print(send_cmd(port, f"!CALL {args.callsign.upper()}"))
         elif args.cmd == "set-mem":

@@ -51,6 +51,8 @@ typedef struct {
     cwk_cfg_t   cfg;
     cwk_phase_t phase;
     bool        key_down;
+    bool        mark_squeeze;    /* both paddles squeezed during current mark */
+    bool        opp_held_start;  /* opposite paddle was already held at mark start */
     uint8_t     cur_elem;        /* 1=dit, 2=dah */
     uint8_t     mem_mask;        /* bit0=dit, bit1=dah */
     uint8_t     prev_raw;        /* previous logical dit(1)|dah(2) */
@@ -67,17 +69,18 @@ typedef struct {
     uint32_t    curtis_dah_us;
     uint32_t    latency_us;
     uint32_t    acs_extra_us;
-    uint32_t    chatter_until_us[2]; /* 5 ms Ultimatic opening chatter guard */
+    uint32_t    chatter_until_us[2]; /* 10 ms per-lever opening chatter guard */
+    bool        chatter_active[2];   /* wraparound-safe active flags */
     uint32_t    straight_start_ms;
     bool        straight_cutoff;
     uint32_t    last_activity_ms;
 } cwk_state_t;
 
 /* Per-contact independent asymmetric paddle/PTT integrator debouncer
- * (Kenneth Kuhn integrator: fast 4 ms press, 6 ms release hysteresis,
- *  plus latched closure capture so quick taps during LCD blits are never lost). */
+ * (Kenneth Kuhn integrator: crisp 3 ms press, 4 ms release hysteresis,
+ *  dt-aware stall recovery, plus latched closure capture). */
 typedef struct {
-    uint8_t  cnt[3];         /* 0..6 per bit: 0=LEFT, 1=RIGHT, 2=PTT */
+    uint8_t  cnt[3];         /* 0..4 per bit: 0=LEFT, 1=RIGHT, 2=PTT */
     uint8_t  stable;         /* current debounced bitmask */
     uint8_t  closed;         /* latched rising edges since last consume */
     uint8_t  last_closed;    /* 1=LEFT, 2=RIGHT (for simultaneous squeeze order) */

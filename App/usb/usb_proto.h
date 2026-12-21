@@ -6,6 +6,7 @@
 
 typedef struct {
     bool     freq_changed;
+    bool     zbt_pending;
     bool     ky_pending;
     bool     ky_abort;
     char     ky_text[32];

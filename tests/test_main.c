@@ -1,22 +1,29 @@
 /* Comprehensive host unit test suite for K1-CW Firmware. */
 #include <assert.h>
+#include <math.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
+#include "cw/cw_audio.h"
 #include "cw/cw_decoder.h"
 #include "cw/cw_keyer.h"
+#include "cw/cw_rx_dsp.h"
 #include "cw/cw_storage.h"
 #include "cw/morse_tables.h"
 #include "trainer/cw_corpora.h"
 #include "trainer/morse_player.h"
 #include "trainer/morse_trainer.h"
 #include "trainer/qso_bot.h"
+#include "ui/ui.h"
 #include "ui/ui_menu.h"
 
-extern uint8_t gSimFlash[65536];
-extern void SIM_FlashReset(void);
+extern uint8_t  gSimFlash[65536];
+extern void     SIM_FlashReset(void);
+extern uint32_t gSimStatusBlits;
+extern uint32_t gSimLineBlits[7];
 
 static void test_morse_tables(void)
 {
@@ -56,31 +63,44 @@ static void test_keyer_all_5_modes(void)
     cwk_state_t k;
     cwk_event_t ev;
 
-    /* 1. Curtis B (Morserino 75/45%): press DAH at 50% of DIT -> NOT latched; at 80% -> LATCHED! */
+    /* 1. Enhanced Curtis B (75%):
+     *    (a) Squeezed from start and released at 50% (< 75%) -> NO Mode B bite (goes IDLE)!
+     *    (b) Squeezed past 83% (> 75%) -> appends trailing DAH!
+     *    (c) Fresh intentional non-squeeze tap of DAH at 35% of DIT -> ALWAYS latches DAH! */
     CWK_DefaultCfg(&cfg);
     cfg.mode = CWK_IAMBIC_B;
     cfg.wpm  = 20u; /* 1 dit = 60 ms = 60000 us */
     cfg.curtis_dit_pct = 75u;
     CWK_Init(&k, &cfg);
 
-    /* Tap DIT briefly at t=0, tap DAH briefly at t=30ms (50% < 75%) */
-    assert(CWK_Step(&k, true, false, false, 0u, 0u, &ev) == true);
-    assert(CWK_Step(&k, false, true, false, 30000u, 30u, &ev) == true);
-    assert(CWK_Step(&k, false, false, false, 35000u, 35u, &ev) == true);
-    /* End of DIT mark at 60 ms */
+    /* (a) Hold squeeze from t=0, release at t=30ms (50% < 75%) -> IDLE */
+    assert(CWK_Step(&k, true, true, false, 0u, 0u, &ev) == true);
+    assert(CWK_Step(&k, false, false, false, 30000u, 30u, &ev) == true);
     assert(CWK_Step(&k, false, false, false, 60000u, 60u, &ev) == false);
     assert(ev.type == CWK_EV_DIT);
-    /* End of 60 ms gap at 120 ms -> should go IDLE (DAH tap at 50% was before 75% Curtis delay) */
     assert(CWK_Step(&k, false, false, false, 120000u, 120u, &ev) == false);
     assert(CWK_IsIdle(&k));
 
-    /* Now tap DAH at 50 ms (83% > 75% Curtis delay) -> MUST latch DAH after DIT! */
-    assert(CWK_Step(&k, true, false, false, 200000u, 200u, &ev) == true);
-    assert(CWK_Step(&k, false, true, false, 250000u, 250u, &ev) == true);
+    /* (b) Hold squeeze past 83% (50 ms > 75% Curtis delay) -> MUST append DAH! */
+    assert(CWK_Step(&k, true, true, false, 200000u, 200u, &ev) == true);
+    assert(CWK_Step(&k, true, true, false, 250000u, 250u, &ev) == true);
     assert(CWK_Step(&k, false, false, false, 255000u, 255u, &ev) == true);
     assert(CWK_Step(&k, false, false, false, 260000u, 260u, &ev) == false);
     assert(ev.type == CWK_EV_DIT);
     assert(CWK_Step(&k, false, false, false, 320000u, 320u, &ev) == true); /* DAH started! */
+    assert(k.cur_elem == 2u);
+    /* Let DAH + gap finish cleanly */
+    assert(CWK_Step(&k, false, false, false, 500000u, 500u, &ev) == false);
+    assert(CWK_Step(&k, false, false, false, 560000u, 560u, &ev) == false);
+    assert(CWK_IsIdle(&k));
+
+    /* (c) Fresh non-squeeze tap of DAH at 35% of DIT -> ALWAYS latches DAH (fast 'A'!) */
+    assert(CWK_Step(&k, true, false, false, 600000u, 600u, &ev) == true);
+    assert(CWK_Step(&k, false, true, false, 621000u, 621u, &ev) == true);
+    assert(CWK_Step(&k, false, false, false, 626000u, 626u, &ev) == true);
+    assert(CWK_Step(&k, false, false, false, 660000u, 660u, &ev) == false);
+    assert(ev.type == CWK_EV_DIT);
+    assert(CWK_Step(&k, false, false, false, 720000u, 720u, &ev) == true);
     assert(k.cur_elem == 2u);
 
     /* 2. Curtis A: squeeze during DIT mark, release before end -> stops after DIT */
@@ -479,10 +499,11 @@ static void test_menu_navigation(void)
     UI_MenuHandleKey(KEY_MENU, false, &arg);
     assert(gCwCfg.keyer.curtis_dit_pct == 0u && gCwCfg.keyer.curtis_dah_pct == 0u);
 
-    /* Up to item 4 (Morserino B preset) and activate */
+    /* Up to item 4 (Pro Enhanced Curtis B preset) and activate */
     UI_MenuHandleKey(KEY_UP, false, &arg);
     UI_MenuHandleKey(KEY_MENU, false, &arg);
-    assert(gCwCfg.keyer.curtis_dit_pct == 75u && gCwCfg.keyer.curtis_dah_pct == 45u);
+    assert(gCwCfg.keyer.curtis_dit_pct == 40u && gCwCfg.keyer.curtis_dah_pct == 40u);
+    assert(gCwCfg.keyer.latency_eighths == 2u);
 }
 
 static void key_dits(mtrain_t *mt, uint8_t count, uint32_t *t_ms)
@@ -501,49 +522,72 @@ static void key_dits(mtrain_t *mt, uint8_t count, uint32_t *t_ms)
 
 static void test_debouncer_and_latched_closures(void)
 {
-    printf("[9/12] Testing Per-Contact Asymmetric Debouncer & Latched Closures...\n");
+    printf("[9/17] Testing Per-Contact Asymmetric Debouncer (3ms/4ms) & Stall Decay...\n");
     cwk_deb_t d;
     uint32_t t_us = 10000u;
     CWK_DebInit(&d, 0u, t_us);
 
-    /* 1. Short 3 ms accidental brush must be completely rejected! */
-    for (uint8_t i = 0u; i < 3u; i++) {
+    /* 1. 1 ms and 2 ms EMI/bounce spikes must be completely rejected! */
+    for (uint8_t i = 0u; i < 2u; i++) {
         t_us += 1000u;
         assert(CWK_DebTick(&d, 0x01u, t_us) == 0u);
+        assert(CWK_DebConsumeClosed(&d) == 0u);
     }
-    assert(CWK_DebConsumeClosed(&d) == 0u);
-    for (uint8_t i = 0u; i < 4u; i++) {
+    for (uint8_t i = 0u; i < 3u; i++) {
         t_us += 1000u;
         assert(CWK_DebTick(&d, 0x00u, t_us) == 0u);
     }
 
-    /* 2. Solid 4 ms press qualifies cleanly and latches rising edge! */
-    for (uint8_t i = 0u; i < 3u; i++) {
-        t_us += 1000u;
-        assert(CWK_DebTick(&d, 0x01u, t_us) == 0u);
-    }
+    /* 2. Solid 3 ms press qualifies crisply and latches rising edge! */
+    t_us += 1000u;
+    assert(CWK_DebTick(&d, 0x01u, t_us) == 0u);
+    t_us += 1000u;
+    assert(CWK_DebTick(&d, 0x01u, t_us) == 0u);
     t_us += 1000u;
     assert(CWK_DebTick(&d, 0x01u, t_us) == 0x01u);
     assert(CWK_DebConsumeClosed(&d) == 0x01u);
     assert(CWK_DebConsumeClosed(&d) == 0u); /* cleared on consume */
 
-    /* 3. Single-ms REG_64 false-squeeze spike on RIGHT while LEFT held is rejected! */
+    /* 3. 1-2 ms REG_64 false-squeeze spike on RIGHT while LEFT held is rejected! */
+    t_us += 1000u;
+    assert(CWK_DebTick(&d, 0x03u, t_us) == 0x01u);
     t_us += 1000u;
     assert(CWK_DebTick(&d, 0x03u, t_us) == 0x01u);
     t_us += 1000u;
     assert(CWK_DebTick(&d, 0x01u, t_us) == 0x01u);
     assert(CWK_DebConsumeClosed(&d) == 0u);
 
-    /* 4. 5 ms release bounce/chatter stays latched (6 ms release hysteresis!) */
-    for (uint8_t i = 0u; i < 5u; i++) {
+    /* 4. 3 ms release bounce/chatter stays latched (4 ms crisp release hysteresis!) */
+    for (uint8_t i = 0u; i < 3u; i++) {
         t_us += 1000u;
         assert(CWK_DebTick(&d, 0x00u, t_us) == 0x01u);
     }
-    /* 6th ms of release drops cleanly to 0 */
+    /* 4th ms of release drops cleanly to 0 */
     t_us += 1000u;
     assert(CWK_DebTick(&d, 0x00u, t_us) == 0x00u);
 
-    /* 5. Latched closure survives brief tap into CWK_StepEx (never dropped on LCD blit!) */
+    /* 5. Elapsed-time-aware stall decay: after a 12 ms loop stall, release
+     *    decays to 1 (requires 1 confirmation poll, not 4 ms of extra lag),
+     *    while a single open glitch after a stall does NOT drop a held lever
+     *    and a single press sample after a stall does NOT falsely trigger. */
+    CWK_DebInit(&d, 0x01u, t_us);
+    (void)CWK_DebConsumeClosed(&d);
+    t_us += 12000u; /* simulated 12 ms stall */
+    assert(CWK_DebTick(&d, 0x00u, t_us) == 0x01u); /* still needs 1 confirm sample */
+    t_us += 1000u;
+    assert(CWK_DebTick(&d, 0x00u, t_us) == 0x00u); /* drops cleanly on confirm! */
+
+    t_us += 12000u; /* single press after stall still needs 3 consecutive samples */
+    assert(CWK_DebTick(&d, 0x02u, t_us) == 0x00u);
+    assert(CWK_DebConsumeClosed(&d) == 0u);
+
+    /* Negative/stale timestamp must NEVER underflow unsigned and drop a held lever */
+    CWK_DebInit(&d, 0x01u, t_us);
+    (void)CWK_DebConsumeClosed(&d);
+    assert(CWK_DebTick(&d, 0x00u, t_us - 250u) == 0x01u);
+    assert(d.cnt[0] == 4u);
+
+    /* 6. Latched closure survives brief tap into CWK_StepEx (never dropped!) */
     cwk_cfg_t cfg;
     cwk_state_t k;
     cwk_event_t ev;
@@ -727,6 +771,407 @@ static void test_smart_coach_recommendations(void)
     assert(MT_ActionApplyRec(&gTrainer, t + 100u) == true); /* tells main loop to launch QSO Bot! */
 }
 
+static void test_audio_synth_clickfree(void)
+{
+    printf("[13/16] Testing 24 kHz 12-bit DAC1 Raised-Cosine Sidetone Engine...\n");
+    cw_synth_t syn;
+    CW_AudioSynthInit(&syn, 12u);
+
+    uint16_t buf[380];
+    /* 1. Silence must hold exact 2048 mid-scale DC (zero clicks, zero drift) */
+    CW_AudioSynthRender(&syn, buf, 48u);
+    for (uint32_t i = 0u; i < 48u; i++)
+        assert(buf[i] == 2048u);
+
+    /* 2. Key-down 700 Hz: starts at exact zero-crossing (2048), smoothly ramps
+     *    across 120 samples (5.0 ms) with NO sample-to-sample step > max sine slope! */
+    CW_AudioSynthSetTone(&syn, 700u);
+    CW_AudioSynthRender(&syn, buf, 380u);
+    assert(buf[0] == 2048u);
+    assert(syn.env_idx == CW_AUDIO_ENV_SAMPLES);
+
+    const int32_t max_slope = (int32_t)(syn.amp * 2.0 * 3.14159265 * 700.0 / 24000.0) + 25;
+    int64_t dc_sum = 0;
+    uint16_t min_s = 4095u, max_s = 0u;
+    for (uint32_t i = 1u; i < 380u; i++) {
+        const int32_t diff = abs((int32_t)buf[i] - (int32_t)buf[i - 1u]);
+        assert(diff <= max_slope);
+        if (i >= 140u) { /* exact 240 samples = exact 7.000 cycles of 700 Hz @ 24 kHz */
+            dc_sum += (int32_t)buf[i] - 2048;
+            if (buf[i] < min_s) min_s = buf[i];
+            if (buf[i] > max_s) max_s = buf[i];
+        }
+    }
+    /* Steady-state amplitude spans symmetrically around 2048 inside linear headroom */
+    assert(min_s >= 448u && max_s <= 3648u);
+    assert((max_s - min_s) > (uint16_t)(syn.amp * 3u / 2u));
+    assert(llabs(dc_sum / 240) < 3); /* < 3 counts DC bias over 7 exact cycles */
+
+    /* 3. Phase-continuous pitch jump (e.g. trainer chime 700 Hz -> 950 Hz): zero click! */
+    const uint16_t last_before = buf[379];
+    CW_AudioSynthSetTone(&syn, 950u);
+    CW_AudioSynthRender(&syn, buf, 96u);
+    const int32_t max_slope_hi = (int32_t)(syn.amp * 2.0 * 3.14159265 * 950.0 / 24000.0) + 30;
+    assert(abs((int32_t)buf[0] - (int32_t)last_before) <= max_slope_hi);
+
+    /* 4. Key-up: exact 120-sample (5.0 ms) raised-cosine decay back to exact 2048! */
+    const uint16_t before_off = buf[95];
+    CW_AudioSynthSetTone(&syn, 0u);
+    CW_AudioSynthRender(&syn, buf, 180u);
+    assert(abs((int32_t)buf[0] - (int32_t)before_off) <= max_slope_hi);
+    for (uint32_t i = 1u; i < 180u; i++)
+        assert(abs((int32_t)buf[i] - (int32_t)buf[i - 1u]) <= max_slope_hi);
+    assert(syn.env_idx == 0u);
+    for (uint32_t i = CW_AUDIO_ENV_SAMPLES + 2u; i < 180u; i++)
+        assert(buf[i] == 2048u);
+}
+
+static void test_pro_iambic_b_and_clock_lock(void)
+{
+    printf("[14/16] Testing Pro Iambic B (Zero-Drop, Zero-Bite, Phase-Lock & Weight)...\n");
+    cwk_cfg_t cfg;
+    cwk_state_t k;
+    cwk_event_t ev;
+
+    /* 1. Default Pro Iambic B: rapid same-paddle double-tap 'I' (..) never drops! */
+    CWK_DefaultCfg(&cfg);
+    cfg.wpm = 25u; /* 1 dit = 48 ms = 48000 us */
+    CWK_Init(&k, &cfg);
+    assert(CWK_Step(&k, true, false, false, 0u, 0u, &ev) == true);          /* DIT 1 starts */
+    assert(CWK_Step(&k, false, false, false, 15000u, 15u, &ev) == true);   /* released */
+    assert(CWK_Step(&k, true, false, false, 30000u, 30u, &ev) == true);    /* quick 2nd DIT tap during mark! */
+    assert(CWK_Step(&k, false, false, false, 36000u, 36u, &ev) == true);   /* released before mark end */
+    assert(CWK_Step(&k, false, false, false, 48000u, 48u, &ev) == false);  /* DIT 1 ends */
+    assert(ev.type == CWK_EV_DIT);
+    assert(CWK_Step(&k, false, false, false, 96000u, 96u, &ev) == true);   /* DIT 2 MUST start! */
+    assert(k.cur_elem == 1u);
+
+    /* 2. Phase-locked rhythm: 2 ms late poll during element 1 must NOT shift element 2 end! */
+    CWK_Init(&k, &cfg);
+    assert(CWK_Step(&k, true, false, false, 100000u, 100u, &ev) == true);   /* nominal start = 100 ms */
+    assert(CWK_Step(&k, true, false, false, 150000u, 150u, &ev) == false);  /* 2 ms late (nominal 148 ms) */
+    assert(CWK_Step(&k, true, false, false, 196000u, 196u, &ev) == true);   /* starts at exact 196 ms (not 198 ms)! */
+    assert(CWK_Step(&k, false, false, false, 244000u, 244u, &ev) == false); /* exact 244 ms end! */
+    assert(ev.type == CWK_EV_DIT);
+
+    /* 3. Weight 65% + Latency 8/8 must NEVER deadlock continuous hold repeat! */
+    cfg.weight_pct      = 65u;
+    cfg.latency_eighths = 8u;
+    CWK_Init(&k, &cfg);
+    assert(k.latency_us <= k.elem_gap_us);
+    assert(CWK_Step(&k, true, false, false, 0u, 0u, &ev) == true);
+    assert(CWK_Step(&k, true, false, false, k.dit_mark_us, k.dit_mark_us / 1000u, &ev) == false);
+    assert(CWK_Step(&k, true, false, false, k.dit_mark_us + k.elem_gap_us,
+                    (k.dit_mark_us + k.elem_gap_us) / 1000u, &ev) == true);
+    assert(k.cur_elem == 1u);
+
+    /* 4. Classic Curtis B (0%/0%): releasing squeeze at 20% of DIT still appends DAH */
+    CWK_DefaultCfg(&cfg);
+    cfg.wpm = 20u;
+    cfg.curtis_dit_pct = 0u;
+    cfg.curtis_dah_pct = 0u;
+    CWK_Init(&k, &cfg);
+    assert(CWK_Step(&k, true, true, false, 0u, 0u, &ev) == true);
+    assert(CWK_Step(&k, false, false, false, 12000u, 12u, &ev) == true);
+    assert(CWK_Step(&k, false, false, false, 60000u, 60u, &ev) == false);
+    assert(CWK_Step(&k, false, false, false, 120000u, 120u, &ev) == true);
+    assert(k.cur_elem == 2u);
+}
+
+static uint32_t s_rng_state = 0x13579BDFu;
+static int32_t rng_noise(int32_t amp)
+{
+    s_rng_state = s_rng_state * 1664525u + 1013904223u;
+    const int32_t u = (int32_t)((s_rng_state >> 16) & 0xFFFFu) - 32768;
+    return (u * amp) / 32768;
+}
+
+static void gen_audio_block(uint16_t *dst, uint32_t sample_idx0, double freq_hz,
+                            double tone_amp, int32_t noise_amp)
+{
+    for (uint32_t i = 0u; i < CW_DSP_WIN_N; i++) {
+        const double t = (double)(sample_idx0 + i) / (double)CW_DSP_RATE_HZ;
+        double v = 2048.0 + (double)rng_noise(noise_amp);
+        if (tone_amp > 0.0)
+            v += tone_amp * sin(2.0 * 3.14159265358979 * freq_hz * t);
+        if (v < 0.0) v = 0.0;
+        if (v > 4095.0) v = 4095.0;
+        dst[i] = (uint16_t)(v + 0.5);
+    }
+}
+
+static void test_rx_goertzel_dsp_and_zerobeat(void)
+{
+    printf("[15/16] Testing 13-Bin Goertzel RX Audio DSP & Auto-Zero-Beat Accuracy...\n");
+    cw_rx_dsp_t dsp;
+    uint16_t blk[CW_DSP_WIN_N];
+
+    /* 1. On-pitch 700 Hz CW carrier in noise -> high tone_snr, zero_beat_lock! */
+    CW_RxDspInit(&dsp, 700u);
+    for (uint32_t b = 0u; b < 6u; b++) {
+        gen_audio_block(blk, b * CW_DSP_HOP_N, 700.0, 400.0, 90);
+        CW_RxDspAnalyzeBlock(&dsp, blk);
+    }
+    assert(dsp.tone_at_pitch);
+    assert(dsp.carrier_present);
+    assert(dsp.zero_beat_lock);
+    assert(abs((int)dsp.peak_hz - 700) <= 12);
+    assert(dsp.tone_snr_hdb >= 20u); /* >= +10 dB narrowband SNR */
+    assert(dsp.bars[CW_DSP_CENTER_BIN] >= 12u);
+
+    /* 2. Off-center 845 Hz carrier (+145 Hz): peak accurate within +/-12 Hz, NOT at pitch! */
+    CW_RxDspInit(&dsp, 700u);
+    for (uint32_t b = 0u; b < 6u; b++) {
+        gen_audio_block(blk, b * CW_DSP_HOP_N, 845.0, 420.0, 70);
+        CW_RxDspAnalyzeBlock(&dsp, blk);
+    }
+    assert(dsp.carrier_present);
+    assert(!dsp.tone_at_pitch); /* adjacent station 145 Hz away rejected from CW decoder! */
+    assert(!dsp.zero_beat_lock);
+    assert(abs((int)dsp.offset_hz - 145) <= 12);
+    assert(dsp.carrier_hold_ticks > 0u);
+    assert(abs((int)dsp.held_offset_hz - 145) <= 12);
+
+    /* 3. Off-center 540 Hz carrier (-160 Hz): negative offset accurate within +/-12 Hz! */
+    CW_RxDspInit(&dsp, 700u);
+    for (uint32_t b = 0u; b < 6u; b++) {
+        gen_audio_block(blk, b * CW_DSP_HOP_N, 540.0, 420.0, 70);
+        CW_RxDspAnalyzeBlock(&dsp, blk);
+    }
+    assert(dsp.carrier_present);
+    assert(!dsp.tone_at_pitch);
+    assert(abs((int)dsp.offset_hz - (-160)) <= 12);
+
+    /* 4. Pure wideband white noise + impulsive QRN spikes -> NO tone, NO carrier! */
+    CW_RxDspInit(&dsp, 700u);
+    for (uint32_t b = 0u; b < 60u; b++) {
+        gen_audio_block(blk, b * CW_DSP_HOP_N, 0.0, 0.0, 600);
+        if ((b % 9u) == 0u)
+            blk[40] = 4095u; /* sharp lightning/ignition impulse */
+        CW_RxDspAnalyzeBlock(&dsp, blk);
+        assert(!dsp.tone_at_pitch);
+    }
+}
+
+static void test_noise_proof_rx_decoder(void)
+{
+    printf("[16/16] Testing Noise-Proof RX Decoder (0 False Chars on Static/QRN + Clean CW)...\n");
+    cw_dec_t d;
+    CW_DecInit(&d, 20u);
+
+    /* 1. 30 seconds of noisy fluctuating wideband RSSI (+/-5 dB static + QRN spikes):
+     *    MUST emit ZERO random characters! */
+    uint32_t t_ms = 0u;
+    for (uint32_t i = 0u; i < 6000u; i++) {
+        int32_t r = 104 + rng_noise(10); /* +/- 5 dB random fluctuation */
+        if ((i % 73u) == 0u) r += 14;    /* brief 5 ms QRN spike */
+        if (r < 20) r = 20;
+        CW_DecFeedRxRssi(&d, (uint16_t)r, t_ms);
+        t_ms += 5u;
+    }
+    assert(d.rx_len == 0u);
+
+    /* 2. 30 seconds of pure wideband white audio noise + QRN impulses fed through
+     *    13-bin Goertzel DSP -> CW_DecFeedRxTone: MUST emit ZERO random characters! */
+    cw_rx_dsp_t dsp;
+    CW_RxDspInit(&dsp, 700u);
+    CW_DecInit(&d, 20u);
+    uint16_t blk[CW_DSP_WIN_N];
+    t_ms = 0u;
+    for (uint32_t b = 0u; b < 3750u; b++) {
+        gen_audio_block(blk, b * CW_DSP_HOP_N, 0.0, 0.0, 550);
+        if ((b % 17u) == 0u) {
+            blk[20] = 4095u;
+            blk[21] = 0u;
+        }
+        CW_RxDspAnalyzeBlock(&dsp, blk);
+        CW_DecFeedRxTone(&d, (uint16_t)(102 + rng_noise(8)),
+                         dsp.tone_snr_hdb, dsp.tone_at_pitch, t_ms);
+        t_ms += 8u;
+    }
+    assert(d.rx_len == 0u);
+
+    /* 3. Real 20 WPM CW "CQ DE DL1CW" mixed with heavy audio noise + off-pitch 900 Hz QRM:
+     *    Goertzel DSP + CW_DecFeedRxTone MUST decode cleanly! */
+    CW_RxDspInit(&dsp, 700u);
+    CW_DecInit(&d, 20u);
+    const char *msg = "CQ DE DL1CW";
+    const uint32_t dit_ms = 60u;
+    t_ms = 0u;
+    uint32_t samp = 0u;
+
+    /* Prime 200 ms noise */
+    for (uint32_t i = 0u; i < 25u; i++) {
+        gen_audio_block(blk, samp, 0.0, 0.0, 120);
+        CW_RxDspAnalyzeBlock(&dsp, blk);
+        CW_DecFeedRxTone(&d, 100u, dsp.tone_snr_hdb, dsp.tone_at_pitch, t_ms);
+        samp += CW_DSP_HOP_N;
+        t_ms += 8u;
+    }
+    for (size_t c = 0u; msg[c] != '\0'; c++) {
+        if (msg[c] == ' ') {
+            for (uint32_t el = 0u; el < dit_ms * 5u; el += 8u) {
+                gen_audio_block(blk, samp, 0.0, 0.0, 120);
+                CW_RxDspAnalyzeBlock(&dsp, blk);
+                CW_DecFeedRxTone(&d, 100u, dsp.tone_snr_hdb, dsp.tone_at_pitch, t_ms);
+                samp += CW_DSP_HOP_N;
+                t_ms += 8u;
+            }
+            continue;
+        }
+        const uint8_t code = MORSE_Encode((uint8_t)msg[c]);
+        const uint8_t len  = MORSE_CodeLen(code);
+        for (int8_t bit = (int8_t)(len - 1u); bit >= 0; bit--) {
+            const uint32_t dur = ((code >> bit) & 1u) ? (3u * dit_ms) : dit_ms;
+            for (uint32_t el = 0u; el < dur; el += 8u) {
+                gen_audio_block(blk, samp, 700.0, 420.0, 120);
+                CW_RxDspAnalyzeBlock(&dsp, blk);
+                CW_DecFeedRxTone(&d, 155u, dsp.tone_snr_hdb, dsp.tone_at_pitch, t_ms);
+                samp += CW_DSP_HOP_N;
+                t_ms += 8u;
+            }
+            for (uint32_t el = 0u; el < dit_ms; el += 8u) {
+                gen_audio_block(blk, samp, 0.0, 0.0, 120);
+                CW_RxDspAnalyzeBlock(&dsp, blk);
+                CW_DecFeedRxTone(&d, 100u, dsp.tone_snr_hdb, dsp.tone_at_pitch, t_ms);
+                samp += CW_DSP_HOP_N;
+                t_ms += 8u;
+            }
+        }
+        for (uint32_t el = 0u; el < dit_ms * 2u; el += 8u) {
+            gen_audio_block(blk, samp, 0.0, 0.0, 120);
+            CW_RxDspAnalyzeBlock(&dsp, blk);
+            CW_DecFeedRxTone(&d, 100u, dsp.tone_snr_hdb, dsp.tone_at_pitch, t_ms);
+            samp += CW_DSP_HOP_N;
+            t_ms += 8u;
+        }
+    }
+    for (uint32_t el = 0u; el < dit_ms * 8u; el += 8u) {
+        gen_audio_block(blk, samp, 0.0, 0.0, 120);
+        CW_RxDspAnalyzeBlock(&dsp, blk);
+        CW_DecFeedRxTone(&d, 100u, dsp.tone_snr_hdb, dsp.tone_at_pitch, t_ms);
+        samp += CW_DSP_HOP_N;
+        t_ms += 8u;
+    }
+    assert(strstr(d.rx_text, "CQ DE DL1CW") != NULL);
+}
+
+static void test_chatter_latency_and_drip_blit(void)
+{
+    printf("[17/17] Testing Opening Chatter Guard, Gap Latency & Non-Blocking LCD Drip-Blit...\n");
+    cwk_cfg_t cfg;
+    cwk_state_t k;
+    cwk_event_t ev;
+
+    /* 1. Iambic B 10 ms opening chatter guard rejects recoil bounce after DIT release
+     *    in the second half of mark (previously latched spurious extra DIT!). */
+    CWK_DefaultCfg(&cfg);
+    cfg.mode = CWK_IAMBIC_B;
+    cfg.wpm  = 20u; /* 1 dit = 60 ms = 60000 us */
+    CWK_Init(&k, &cfg);
+    assert(CWK_Step(&k, true,  false, false, 0u,      0u,  &ev) == true);  /* DIT starts */
+    assert(CWK_Step(&k, false, false, false, 35000u,  35u, &ev) == true);  /* released at 35 ms */
+    assert(CWK_Step(&k, true,  false, false, 41000u,  41u, &ev) == true);  /* 6 ms bounce (< 10 ms!) */
+    assert(CWK_Step(&k, false, false, false, 44000u,  44u, &ev) == true);  /* bounce ends */
+    assert(CWK_Step(&k, false, false, false, 60000u,  60u, &ev) == false); /* DIT ends -> GAP */
+    assert(ev.type == CWK_EV_DIT);
+    assert(CWK_Step(&k, false, false, false, 120000u, 120u, &ev) == false);/* NO extra DIT! */
+    assert(CWK_IsIdle(&k));
+
+    /* 2. 32-bit now_us wraparound / high-bit (0xFFFFFFF0 -> 0x00005000) does NOT break
+     *    chatter_active! Deliberate tap 15 ms after release still latches cleanly. */
+    CWK_Init(&k, &cfg);
+    const uint32_t t0 = 0xFFFF8000u; /* wraps across 0xFFFFFFFF during DIT mark */
+    assert(CWK_Step(&k, true,  false, false, t0,          0u,  &ev) == true);
+    assert(CWK_Step(&k, false, false, false, t0 + 20000u, 20u, &ev) == true);
+    assert(CWK_Step(&k, true,  false, false, t0 + 35000u, 35u, &ev) == true); /* 15 ms later -> valid! */
+    assert(CWK_Step(&k, false, false, false, t0 + 42000u, 42u, &ev) == true);
+    assert(CWK_Step(&k, false, false, false, t0 + 60000u, 60u, &ev) == false);
+    assert(CWK_Step(&k, false, false, false, t0 + 120000u, 120u, &ev) == true); /* 2nd DIT fires! */
+    assert(k.cur_elem == 1u);
+
+    /* 3. Gap latency_eighths = 4 (30 ms at 20 WPM):
+     *    (a) Same-paddle tap at 12 ms into gap (< 30 ms) is blanked (no extra DIT);
+     *    (b) Same-paddle tap at 35 ms into gap (>= 30 ms) latches cleanly;
+     *    (c) Fresh opposite-paddle tap at 10 ms into gap STILL latches immediately! */
+    CWK_DefaultCfg(&cfg);
+    cfg.mode            = CWK_IAMBIC_B;
+    cfg.wpm             = 20u;
+    cfg.latency_eighths = 4u; /* 30 ms gap blanking */
+    CWK_Init(&k, &cfg);
+    assert(CWK_Step(&k, true,  false, false, 0u,      0u,  &ev) == true);
+    assert(CWK_Step(&k, false, false, false, 20000u,  20u, &ev) == true);
+    assert(CWK_Step(&k, false, false, false, 60000u,  60u, &ev) == false); /* enter GAP */
+    /* (a) Early same-paddle tap at 12 ms into gap -> blanked! */
+    assert(CWK_Step(&k, true,  false, false, 72000u,  72u, &ev) == false);
+    assert(CWK_Step(&k, false, false, false, 76000u,  76u, &ev) == false);
+    assert(CWK_Step(&k, false, false, false, 120000u, 120u, &ev) == false);
+    assert(CWK_IsIdle(&k));
+
+    /* (b) Same-paddle tap at 35 ms into gap (>= 30 ms) -> latches 2nd DIT! */
+    CWK_Init(&k, &cfg);
+    assert(CWK_Step(&k, true,  false, false, 0u,      0u,  &ev) == true);
+    assert(CWK_Step(&k, false, false, false, 20000u,  20u, &ev) == true);
+    assert(CWK_Step(&k, false, false, false, 60000u,  60u, &ev) == false);
+    assert(CWK_Step(&k, true,  false, false, 95000u,  95u, &ev) == false);
+    assert(CWK_Step(&k, false, false, false, 100000u, 100u, &ev) == false);
+    assert(CWK_Step(&k, false, false, false, 120000u, 120u, &ev) == true);
+    assert(k.cur_elem == 1u);
+
+    /* (c) Fresh opposite-paddle tap at 10 ms into gap -> latches DAH immediately! */
+    CWK_Init(&k, &cfg);
+    assert(CWK_Step(&k, true,  false, false, 0u,      0u,  &ev) == true);
+    assert(CWK_Step(&k, false, false, false, 20000u,  20u, &ev) == true);
+    assert(CWK_Step(&k, false, false, false, 60000u,  60u, &ev) == false);
+    assert(CWK_Step(&k, false, true,  false, 70000u,  70u, &ev) == false);
+    assert(CWK_Step(&k, false, false, false, 75000u,  75u, &ev) == false);
+    assert(CWK_Step(&k, false, false, false, 120000u, 120u, &ev) == true);
+    assert(k.cur_elem == 2u);
+
+    /* 4. Unified opening chatter guard blocks DAH opp_now bounce past curtis_dit_us
+     *    (prevents phantom DAH during DIT mark after DAH release!), and allows a
+     *    genuinely held re-press to engage cleanly once 10 ms expires. */
+    CWK_DefaultCfg(&cfg);
+    cfg.mode           = CWK_IAMBIC_B;
+    cfg.wpm            = 20u; /* dit = 60 ms, curtis_dit = 24 ms */
+    cfg.curtis_dit_pct = 40u;
+    CWK_Init(&k, &cfg);
+    assert(CWK_Step(&k, true,  true,  false, 0u,      0u,  &ev) == true);  /* DIT starts w/ DAH held */
+    assert(CWK_Step(&k, true,  false, false, 18000u,  18u, &ev) == true);  /* DAH released at 18 ms (< 24 ms) */
+    assert(CWK_Step(&k, true,  true,  false, 25000u,  25u, &ev) == true);  /* DAH bounces at 25 ms (>= 24 ms, < 10 ms guard!) */
+    assert(CWK_Step(&k, false, false, false, 27000u,  27u, &ev) == true);  /* bounce ends */
+    assert(CWK_Step(&k, false, false, false, 60000u,  60u, &ev) == false); /* DIT ends -> GAP */
+    assert(CWK_Step(&k, false, false, false, 120000u, 120u, &ev) == false);/* NO phantom DAH! */
+    assert(CWK_IsIdle(&k));
+
+    /* 5. Enhanced Curtis B overlapping short roll for 'A' (.-) where DAH was NOT
+     *    held at DIT start (!opp_held_start): latches DAH cleanly even if both
+     *    levers lift before 40%! */
+    CWK_Init(&k, &cfg);
+    assert(CWK_Step(&k, true,  false, false, 0u,      0u,  &ev) == true);  /* DIT from rest */
+    assert(CWK_Step(&k, true,  true,  false, 12000u,  12u, &ev) == true);  /* roll onto DAH while DIT still held */
+    assert(CWK_Step(&k, false, false, false, 20000u,  20u, &ev) == true);  /* release both at 33% (< 40%) */
+    assert(CWK_Step(&k, false, false, false, 60000u,  60u, &ev) == false); /* DIT ends */
+    assert(CWK_Step(&k, false, false, false, 120000u, 120u, &ev) == true); /* DAH MUST fire ('A')! */
+    assert(k.cur_elem == 2u);
+
+    /* 6. Non-blocking 1-line LCD drip-blit transfers status + all 7 lines cleanly. */
+    gSimStatusBlits = 0u;
+    memset(gSimLineBlits, 0, sizeof(gSimLineBlits));
+    GUI_SelectNextDisplay(DISPLAY_MAIN);
+    UI_RenderToBuffer();
+    assert(gSimStatusBlits == 0u); /* RenderToBuffer must do ZERO SPI blits */
+    uint8_t mask = 0xFFu;
+    uint8_t steps = 0u;
+    while (UI_BlitNextLine(&mask))
+        steps++;
+    assert(steps == 8u && mask == 0u);
+    assert(gSimStatusBlits == 1u);
+    for (uint8_t l = 0u; l < 7u; l++)
+        assert(gSimLineBlits[l] == 1u);
+    assert(!UI_BlitNextLine(&mask));
+}
+
 int main(void)
 {
     test_morse_tables();
@@ -741,6 +1186,11 @@ int main(void)
     test_err_delete_all_command();
     test_guided_explore_and_persistence();
     test_smart_coach_recommendations();
-    printf("\nALL 12 UNIT TEST SUITES PASSED!\n");
+    test_audio_synth_clickfree();
+    test_pro_iambic_b_and_clock_lock();
+    test_rx_goertzel_dsp_and_zerobeat();
+    test_noise_proof_rx_decoder();
+    test_chatter_latency_and_drip_blit();
+    printf("\nALL 17 UNIT TEST SUITES PASSED!\n");
     return 0;
 }

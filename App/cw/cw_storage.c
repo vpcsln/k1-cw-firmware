@@ -44,15 +44,17 @@ static const uint16_t kBreakInMs[9] = {
     0u, 200u, 300u, 500u, 700u, 1000u, 1200u, 1500u, 2000u
 };
 
-static const uint32_t kSteps10Hz[8] = {
-    1u,     /* 10 Hz */
-    10u,    /* 100 Hz */
+static const uint32_t kSteps10Hz[CW_STEP_COUNT] = {
+    1u,     /* 10 Hz  - ultra-fine CW zero-beat */
+    2u,     /* 20 Hz  - smooth CW glide */
+    5u,     /* 50 Hz  - default CW tuning step */
+    10u,    /* 100 Hz - brisk CW band tuning */
+    25u,    /* 250 Hz */
     50u,    /* 500 Hz */
     100u,   /* 1 kHz */
     250u,   /* 2.5 kHz */
     500u,   /* 5 kHz */
-    1250u,  /* 12.5 kHz */
-    2500u   /* 25 kHz */
+    1250u   /* 12.5 kHz */
 };
 
 uint16_t CW_GetBreakInMs(uint8_t idx)
@@ -62,7 +64,7 @@ uint16_t CW_GetBreakInMs(uint8_t idx)
 
 uint32_t CW_GetStep10Hz(uint8_t idx)
 {
-    return kSteps10Hz[(idx < 8u) ? idx : 2u];
+    return kSteps10Hz[(idx < CW_STEP_COUNT) ? idx : 2u];
 }
 
 /* Standard IEEE 802.3 CRC-32 (bitwise: 0 B lookup table, works on ARM & host). */
@@ -107,7 +109,7 @@ void CW_StoreDefaultSettings(cw_settings_t *cfg)
     cfg->freq_10hz      = 14405000u; /* 144.05000 MHz 2m CW calling */
     cfg->rit_10hz       = 0;
     cfg->rit_en         = 0u;
-    cfg->step_idx       = 2u;        /* 500 Hz */
+    cfg->step_idx       = 2u;        /* 50 Hz smooth CW default */
     cfg->power          = 0u;        /* LOW1 safe default */
     cfg->squelch        = 0u;        /* open CW monitor */
     cfg->agc_mode       = 0u;        /* AUTO */
@@ -303,7 +305,7 @@ static bool write_ab_record(uint32_t addr_a, uint32_t addr_b, uint32_t magic,
 static void clamp_settings(cw_settings_t *c)
 {
     if (!IS_FREQ_VALID(c->freq_10hz)) c->freq_10hz = 14405000u;
-    if (c->step_idx >= 8u)            c->step_idx = 2u;
+    if (c->step_idx >= CW_STEP_COUNT) c->step_idx = 2u;
     if (c->power >= 7u)               c->power = 0u;
     if (c->squelch > 9u)              c->squelch = 0u;
     if (c->agc_mode >= 4u)            c->agc_mode = 0u;

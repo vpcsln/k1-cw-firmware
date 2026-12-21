@@ -12,6 +12,7 @@
 #define CW_CHAN_COUNT       32u
 #define CW_PRACTICE_MAX     24u
 #define CW_FILE_MAX_BYTES   3968u
+#define CW_STEP_COUNT       10u
 
 /* Training prompt sources (Morserino-32 complete set) */
 typedef enum {
@@ -126,7 +127,7 @@ typedef struct {
     uint32_t       freq_10hz;
     int16_t        rit_10hz;
     uint8_t        rit_en;
-    uint8_t        step_idx;       /* 0..7: 10,100,500,1k,2.5k,5k,12.5k,25k Hz */
+    uint8_t        step_idx;       /* 0..9: 10,20,50,100,250,500,1k,2.5k,5k,12.5k Hz */
     uint8_t        power;          /* cw_pwr_t (0..6) */
     uint8_t        squelch;        /* 0..9 */
     uint8_t        agc_mode;       /* cw_agc_t (0..3) */

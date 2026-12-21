@@ -1,6 +1,7 @@
 #include <string.h>
 
 #include "board.h"
+#include "cw/cw_rx_dsp.h"
 #include "py32f071_ll_bus.h"
 #include "py32f071_ll_gpio.h"
 #include "py32f071_ll_rcc.h"
@@ -104,6 +105,13 @@ void BOARD_ADC_Init(void)
 
 void BOARD_ADC_GetBatteryInfo(uint16_t *pVoltage, uint16_t *pCurrent)
 {
+    uint16_t raw = 0u;
+    if (CW_RxDspGetBatteryRaw(&raw)) {
+        *pVoltage = raw;
+        *pCurrent = 0u;
+        return;
+    }
+
     LL_ADC_REG_StartConversionSWStart(ADC1);
     while (!LL_ADC_IsActiveFlag_EOS(ADC1))
         ;

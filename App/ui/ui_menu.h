@@ -24,10 +24,12 @@ typedef enum {
     MACT_LAUNCH_QSOBOT,
     MACT_OPEN_CHANNELS,
     MACT_OPEN_MEMORIES,
+    MACT_OPEN_TUNER,
     MACT_RETURN_MEMORIES,
     MACT_RF_RECONFIG,     /* radio setting changed -> reapply RX registers */
     MACT_LCD_RECONFIG,    /* contrast/invert/backlight changed */
-    MACT_SPOT_TONE        /* play brief 700 Hz reference spot tone */
+    MACT_SPOT_TONE,       /* play brief reference spot tone */
+    MACT_TOGGLE_FLASHLIGHT
 } menu_action_t;
 
 typedef struct {

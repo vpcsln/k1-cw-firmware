@@ -13,6 +13,7 @@
 #include "trainer/cw_corpora.h"
 #include "trainer/morse_trainer.h"
 #include "ui/multiboot.h"
+#include "ui/ui_trx.h"
 #include "version.h"
 
 menu_state_t gMenuState;
@@ -28,7 +29,9 @@ static const char *const kShiftNames[3]   = { "OFF", "+1/2", "-1/2" };
 static const char *const kSerNames[4]     = { "OFF", "KEYER", "DEC", "ALL" };
 static const char *const kPwrNames[7]     = { "LOW1", "LOW2", "LOW3", "LOW4", "LOW5", "MID", "HIGH" };
 static const char *const kAgcNames[4]     = { "AUTO", "FAST", "SLOW", "MAN" };
-static const char *const kStepNames[8]    = { "10Hz", "100Hz", "500Hz", "1kHz", "2.5k", "5kHz", "12.5k", "25kHz" };
+static const char *const kStepNames[CW_STEP_COUNT] = {
+    "10Hz", "20Hz", "50Hz", "100Hz", "250Hz", "500Hz", "1kHz", "2.5k", "5kHz", "12.5k"
+};
 static const char *const kPromptNames[3]  = { "SOUND", "TEXT", "BOTH" };
 static const char *const kGenDispNames[3] = { "OFF", "CHAR", "WORD" };
 static const char *const kWdblNames[4]    = { "OFF", "2x", "2xICS", "2xWPM" };
@@ -45,8 +48,8 @@ static uint8_t view_item_count(menu_view_t v)
         case MVIEW_CATS:         return 6u;
         case MVIEW_TRAINER_HUB:  return 11u;
         case MVIEW_TRAINER_OPTS: return 32u;
-        case MVIEW_KEYER_AUDIO:  return 16u;
-        case MVIEW_RADIO_SYS:    return 19u;
+        case MVIEW_KEYER_AUDIO:  return 17u;
+        case MVIEW_RADIO_SYS:    return 22u;
         case MVIEW_SNAPSHOTS:    return CW_SNAP_COUNT;
         default:                 return 0u;
     }
@@ -199,7 +202,7 @@ static void describe_item(menu_view_t view, uint8_t idx, param_desc_t *d, char *
             case 1:  d->label = "Keyer WPM";   d->val = gCwCfg.keyer.wpm;            d->min_v = 5;  d->max_v = 60;   d->step = 1;  sprintf(val_str, "%u", (unsigned)gCwCfg.keyer.wpm); break;
             case 2:  d->label = "Curtis Dit%"; d->val = gCwCfg.keyer.curtis_dit_pct; d->min_v = 0;  d->max_v = 100;  d->step = 5;  sprintf(val_str, "%u%%", (unsigned)gCwCfg.keyer.curtis_dit_pct); break;
             case 3:  d->label = "Curtis Dah%"; d->val = gCwCfg.keyer.curtis_dah_pct; d->min_v = 0;  d->max_v = 100;  d->step = 5;  sprintf(val_str, "%u%%", (unsigned)gCwCfg.keyer.curtis_dah_pct); break;
-            case 4:  d->label = "Preset M32B"; d->is_action = true; strcpy(val_str, "75/45"); break;
+            case 4:  d->label = "Preset EnhB"; d->is_action = true; strcpy(val_str, "40/40"); break;
             case 5:  d->label = "Preset ClsB"; d->is_action = true; strcpy(val_str, "0/0"); break;
             case 6:  d->label = "Weight %";    d->val = gCwCfg.keyer.weight_pct;     d->min_v = 35; d->max_v = 65;   d->step = 1;  sprintf(val_str, "%u%%", (unsigned)gCwCfg.keyer.weight_pct); break;
             case 7:  d->label = "Auto Space";  d->val = gCwCfg.keyer.acs_dits;       d->min_v = 0;  d->max_v = 4;    d->step = 1;  if (gCwCfg.keyer.acs_dits < 2u) strcpy(val_str, "OFF"); else sprintf(val_str, "%ud", (unsigned)gCwCfg.keyer.acs_dits); break;
@@ -211,6 +214,7 @@ static void describe_item(menu_view_t view, uint8_t idx, param_desc_t *d, char *
             case 13: d->label = "Tone Shift";  d->val = gCwCfg.tone_shift;           d->min_v = 0;  d->max_v = 2;    d->step = 1;  strcpy(val_str, kShiftNames[gCwCfg.tone_shift % 3u]); break;
             case 14: d->label = "Mem Repeat";  d->val = gCwCfg.mem_repeat_s;         d->min_v = 0;  d->max_v = 60;   d->step = 5;  if (gCwCfg.mem_repeat_s == 0u) strcpy(val_str, "OFF"); else sprintf(val_str, "%us", (unsigned)gCwCfg.mem_repeat_s); break;
             case 15: d->label = "Serial Out";  d->val = gCwCfg.serial_out;           d->min_v = 0;  d->max_v = 3;    d->step = 1;  strcpy(val_str, kSerNames[gCwCfg.serial_out % 4u]); break;
+            case 16: d->label = "Spot Tone";   d->is_action = true; strcpy(val_str, "PLAY"); break;
             default: d->label = ""; break;
         }
         return;
@@ -218,25 +222,28 @@ static void describe_item(menu_view_t view, uint8_t idx, param_desc_t *d, char *
 
     if (view == MVIEW_RADIO_SYS) {
         switch (idx) {
-            case 0:  d->label = "TX Power";    d->val = gCwCfg.power;         d->min_v = 0;    d->max_v = 6;    d->step = 1;  strcpy(val_str, kPwrNames[gCwCfg.power % 7u]); break;
-            case 1:  d->label = "Break-In";    d->val = gCwCfg.break_in_idx;  d->min_v = 0;    d->max_v = 8;    d->step = 1;  { uint16_t ms = CW_GetBreakInMs(gCwCfg.break_in_idx); if (ms == 0u) strcpy(val_str, "PRAC"); else sprintf(val_str, "%ums", (unsigned)ms); } break;
-            case 2:  d->label = "Squelch";     d->val = gCwCfg.squelch;       d->min_v = 0;    d->max_v = 9;    d->step = 1;  if (gCwCfg.squelch == 0u) strcpy(val_str, "OPEN"); else sprintf(val_str, "%u", (unsigned)gCwCfg.squelch); break;
-            case 3:  d->label = "Tune Step";   d->val = gCwCfg.step_idx;      d->min_v = 0;    d->max_v = 7;    d->step = 1;  strcpy(val_str, kStepNames[gCwCfg.step_idx % 8u]); break;
-            case 4:  d->label = "RIT Mode";    d->val = gCwCfg.rit_en;        d->min_v = 0;    d->max_v = 1;    d->step = 1;  strcpy(val_str, gCwCfg.rit_en ? "ON" : "OFF"); break;
-            case 5:  d->label = "RIT Offset";  d->val = gCwCfg.rit_10hz * 10; d->min_v = -2000;d->max_v = 2000; d->step = 50; sprintf(val_str, "%+d", (int)(gCwCfg.rit_10hz * 10)); break;
-            case 6:  d->label = "RX AGC";      d->val = gCwCfg.agc_mode;      d->min_v = 0;    d->max_v = 3;    d->step = 1;  strcpy(val_str, kAgcNames[gCwCfg.agc_mode % 4u]); break;
-            case 7:  d->label = "TX Timeout";  d->val = gCwCfg.tot_s;         d->min_v = 15;   d->max_v = 240;  d->step = 15; sprintf(val_str, "%us", (unsigned)gCwCfg.tot_s); break;
-            case 8:  d->label = "XTAL Cal";    d->val = gCwCfg.xtal_cal;      d->min_v = -100; d->max_v = 100;  d->step = 1;  sprintf(val_str, "%+d", (int)gCwCfg.xtal_cal); break;
-            case 9:  d->label = "My Callsign"; d->is_action = true; strncpy(val_str, gCwCfg.my_call, 9u); val_str[9] = '\0'; break;
-            case 10: d->label = "CW Memories"; d->is_action = true; strcpy(val_str, "M1-8"); break;
-            case 11: d->label = "TX Band";     d->val = gCwCfg.tx_unlock;     d->min_v = 0;    d->max_v = 1;    d->step = 1;  strcpy(val_str, gCwCfg.tx_unlock ? "ALL" : "HAM"); break;
-            case 12: d->label = "Backlight";   d->val = gCwCfg.backlight_time;d->min_v = 0;    d->max_v = 61;   d->step = 1;  if (gCwCfg.backlight_time == 0u) strcpy(val_str, "OFF"); else if (gCwCfg.backlight_time >= 61u) strcpy(val_str, "ON"); else sprintf(val_str, "%us", (unsigned)(gCwCfg.backlight_time * 5u)); break;
-            case 13: d->label = "BL Bright";   d->val = gCwCfg.backlight_max; d->min_v = 1;    d->max_v = 10;   d->step = 1;  sprintf(val_str, "%u", (unsigned)gCwCfg.backlight_max); break;
-            case 14: d->label = "Contrast";    d->val = gCwCfg.contrast;      d->min_v = 0;    d->max_v = 20;   d->step = 1;  sprintf(val_str, "%u", (unsigned)gCwCfg.contrast); break;
-            case 15: d->label = "Invert LCD";  d->val = gCwCfg.invert;        d->min_v = 0;    d->max_v = 1;    d->step = 1;  strcpy(val_str, gCwCfg.invert ? "ON" : "OFF"); break;
-            case 16: d->label = "Reset Progr"; d->is_action = true; strcpy(val_str, gMenuState.confirm_cnt ? "SURE?" : "WIPE"); break;
-            case 17: d->label = "Factory Rst"; d->is_action = true; strcpy(val_str, gMenuState.confirm_cnt ? "SURE?" : "DFLT"); break;
-            case 18: d->label = "About K1-CW"; d->is_action = true; strcpy(val_str, "INFO"); break;
+            case 0:  d->label = "CW Pan-Tuner";d->is_action = true; strcpy(val_str, "OPEN"); break;
+            case 1:  d->label = "TX Power";    d->val = gCwCfg.power;         d->min_v = 0;    d->max_v = 6;    d->step = 1;  strcpy(val_str, kPwrNames[gCwCfg.power % 7u]); break;
+            case 2:  d->label = "Break-In";    d->val = gCwCfg.break_in_idx;  d->min_v = 0;    d->max_v = 8;    d->step = 1;  { uint16_t ms = CW_GetBreakInMs(gCwCfg.break_in_idx); if (ms == 0u) strcpy(val_str, "PRAC"); else sprintf(val_str, "%ums", (unsigned)ms); } break;
+            case 3:  d->label = "Squelch";     d->val = gCwCfg.squelch;       d->min_v = 0;    d->max_v = 9;    d->step = 1;  if (gCwCfg.squelch == 0u) strcpy(val_str, "OPEN"); else sprintf(val_str, "%u", (unsigned)gCwCfg.squelch); break;
+            case 4:  d->label = "Tune Step";   d->val = gCwCfg.step_idx;      d->min_v = 0;    d->max_v = CW_STEP_COUNT - 1u; d->step = 1; strcpy(val_str, kStepNames[gCwCfg.step_idx % CW_STEP_COUNT]); break;
+            case 5:  d->label = "RIT Mode";    d->val = gCwCfg.rit_en;        d->min_v = 0;    d->max_v = 1;    d->step = 1;  strcpy(val_str, gCwCfg.rit_en ? "ON" : "OFF"); break;
+            case 6:  d->label = "RIT Offset";  d->val = gCwCfg.rit_10hz * 10; d->min_v = -2000;d->max_v = 2000; d->step = 50; sprintf(val_str, "%+d", (int)(gCwCfg.rit_10hz * 10)); break;
+            case 7:  d->label = "RX AGC";      d->val = gCwCfg.agc_mode;      d->min_v = 0;    d->max_v = 3;    d->step = 1;  strcpy(val_str, kAgcNames[gCwCfg.agc_mode % 4u]); break;
+            case 8:  d->label = "TX Timeout";  d->val = gCwCfg.tot_s;         d->min_v = 15;   d->max_v = 240;  d->step = 15; sprintf(val_str, "%us", (unsigned)gCwCfg.tot_s); break;
+            case 9:  d->label = "XTAL Cal";    d->val = gCwCfg.xtal_cal;      d->min_v = -100; d->max_v = 100;  d->step = 1;  sprintf(val_str, "%+d", (int)gCwCfg.xtal_cal); break;
+            case 10: d->label = "My Callsign"; d->is_action = true; strncpy(val_str, gCwCfg.my_call, 9u); val_str[9] = '\0'; break;
+            case 11: d->label = "CW Memories"; d->is_action = true; strcpy(val_str, "M1-8"); break;
+            case 12: d->label = "CW Channels"; d->is_action = true; strcpy(val_str, "CH32"); break;
+            case 13: d->label = "TX Band";     d->val = gCwCfg.tx_unlock;     d->min_v = 0;    d->max_v = 1;    d->step = 1;  strcpy(val_str, gCwCfg.tx_unlock ? "ALL" : "HAM"); break;
+            case 14: d->label = "Backlight";   d->val = gCwCfg.backlight_time;d->min_v = 0;    d->max_v = 61;   d->step = 1;  if (gCwCfg.backlight_time == 0u) strcpy(val_str, "OFF"); else if (gCwCfg.backlight_time >= 61u) strcpy(val_str, "ON"); else sprintf(val_str, "%us", (unsigned)(gCwCfg.backlight_time * 5u)); break;
+            case 15: d->label = "BL Bright";   d->val = gCwCfg.backlight_max; d->min_v = 1;    d->max_v = 10;   d->step = 1;  sprintf(val_str, "%u", (unsigned)gCwCfg.backlight_max); break;
+            case 16: d->label = "Contrast";    d->val = gCwCfg.contrast;      d->min_v = 0;    d->max_v = 20;   d->step = 1;  sprintf(val_str, "%u", (unsigned)gCwCfg.contrast); break;
+            case 17: d->label = "Invert LCD";  d->val = gCwCfg.invert;        d->min_v = 0;    d->max_v = 1;    d->step = 1;  strcpy(val_str, gCwCfg.invert ? "ON" : "OFF"); break;
+            case 18: d->label = "Flashlight";  d->is_action = true; strcpy(val_str, gTrxState.flashlight_on ? "ON" : "OFF"); break;
+            case 19: d->label = "Reset Progr"; d->is_action = true; strcpy(val_str, gMenuState.confirm_cnt ? "SURE?" : "WIPE"); break;
+            case 20: d->label = "Factory Rst"; d->is_action = true; strcpy(val_str, gMenuState.confirm_cnt ? "SURE?" : "DFLT"); break;
+            case 21: d->label = "About K1-CW"; d->is_action = true; strcpy(val_str, "INFO"); break;
             default: d->label = ""; break;
         }
     }
@@ -303,20 +310,20 @@ static menu_action_t apply_edit_value(menu_view_t view, uint8_t idx, int32_t v)
         }
     } else if (view == MVIEW_RADIO_SYS) {
         switch (idx) {
-            case 0:  gCwCfg.power = (uint8_t)v; break;
-            case 1:  gCwCfg.break_in_idx = (uint8_t)v; break;
-            case 2:  gCwCfg.squelch = (uint8_t)v; act = MACT_RF_RECONFIG; break;
-            case 3:  gCwCfg.step_idx = (uint8_t)v; break;
-            case 4:  gCwCfg.rit_en = (uint8_t)v; act = MACT_RF_RECONFIG; break;
-            case 5:  gCwCfg.rit_10hz = (int16_t)(v / 10); act = MACT_RF_RECONFIG; break;
-            case 6:  gCwCfg.agc_mode = (uint8_t)v; act = MACT_RF_RECONFIG; break;
-            case 7:  gCwCfg.tot_s = (uint8_t)v; break;
-            case 8:  gCwCfg.xtal_cal = (int16_t)v; act = MACT_RF_RECONFIG; break;
-            case 11: gCwCfg.tx_unlock = (uint8_t)v; break;
-            case 12: gCwCfg.backlight_time = (uint8_t)v; act = MACT_LCD_RECONFIG; break;
-            case 13: gCwCfg.backlight_max = (uint8_t)v; act = MACT_LCD_RECONFIG; break;
-            case 14: gCwCfg.contrast = (uint8_t)v; act = MACT_LCD_RECONFIG; break;
-            case 15: gCwCfg.invert = (uint8_t)v; act = MACT_LCD_RECONFIG; break;
+            case 1:  gCwCfg.power = (uint8_t)v; break;
+            case 2:  gCwCfg.break_in_idx = (uint8_t)v; break;
+            case 3:  gCwCfg.squelch = (uint8_t)v; act = MACT_RF_RECONFIG; break;
+            case 4:  gCwCfg.step_idx = (uint8_t)v; break;
+            case 5:  gCwCfg.rit_en = (uint8_t)v; act = MACT_RF_RECONFIG; break;
+            case 6:  gCwCfg.rit_10hz = (int16_t)(v / 10); act = MACT_RF_RECONFIG; break;
+            case 7:  gCwCfg.agc_mode = (uint8_t)v; act = MACT_RF_RECONFIG; break;
+            case 8:  gCwCfg.tot_s = (uint8_t)v; break;
+            case 9:  gCwCfg.xtal_cal = (int16_t)v; act = MACT_RF_RECONFIG; break;
+            case 13: gCwCfg.tx_unlock = (uint8_t)v; break;
+            case 14: gCwCfg.backlight_time = (uint8_t)v; act = MACT_LCD_RECONFIG; break;
+            case 15: gCwCfg.backlight_max = (uint8_t)v; act = MACT_LCD_RECONFIG; break;
+            case 16: gCwCfg.contrast = (uint8_t)v; act = MACT_LCD_RECONFIG; break;
+            case 17: gCwCfg.invert = (uint8_t)v; act = MACT_LCD_RECONFIG; break;
             default: break;
         }
     }
@@ -693,15 +700,15 @@ menu_action_t UI_MenuHandleKey(KEY_Code_t key, bool long_press, uint8_t *arg_out
 
     if (d.is_action) {
         if (v == MVIEW_KEYER_AUDIO && gMenuState.cursor == 4u) {
-            /* Morserino-32 Enhanced Curtis B preset */
+            /* Pro Enhanced Curtis B preset (crisp zero-bite 40/40 + 2/8 latency) */
             gCwCfg.keyer.mode            = CWK_IAMBIC_B;
-            gCwCfg.keyer.curtis_dit_pct  = 75u;
-            gCwCfg.keyer.curtis_dah_pct  = 45u;
+            gCwCfg.keyer.curtis_dit_pct  = 40u;
+            gCwCfg.keyer.curtis_dah_pct  = 40u;
             gCwCfg.keyer.weight_pct      = 50u;
             gCwCfg.keyer.acs_dits        = 0u;
-            gCwCfg.keyer.latency_eighths = 4u;
+            gCwCfg.keyer.latency_eighths = 2u;
             (void)CW_StoreSaveSettings();
-            flash_msg("MORSERINO B SET");
+            flash_msg("PRO CURTIS B SET");
             return MACT_NONE;
         }
         if (v == MVIEW_KEYER_AUDIO && gMenuState.cursor == 5u) {
@@ -716,10 +723,16 @@ menu_action_t UI_MenuHandleKey(KEY_Code_t key, bool long_press, uint8_t *arg_out
             flash_msg("CLASSIC B SET");
             return MACT_NONE;
         }
+        if (v == MVIEW_KEYER_AUDIO && gMenuState.cursor == 16u) {
+            return MACT_SPOT_TONE;
+        }
         if (v == MVIEW_RADIO_SYS) {
-            if (gMenuState.cursor == 9u)  { start_text_edit(0xFFu); return MACT_NONE; }
-            if (gMenuState.cursor == 10u) { return MACT_OPEN_MEMORIES; }
-            if (gMenuState.cursor == 16u) {
+            if (gMenuState.cursor == 0u)  { return MACT_OPEN_TUNER; }
+            if (gMenuState.cursor == 10u) { start_text_edit(0xFFu); return MACT_NONE; }
+            if (gMenuState.cursor == 11u) { return MACT_OPEN_MEMORIES; }
+            if (gMenuState.cursor == 12u) { return MACT_OPEN_CHANNELS; }
+            if (gMenuState.cursor == 18u) { return MACT_TOGGLE_FLASHLIGHT; }
+            if (gMenuState.cursor == 19u) {
                 if (gMenuState.confirm_cnt == 0u) {
                     gMenuState.confirm_cnt = 1u;
                     flash_msg("PRESS M AGAIN:WIPE");
@@ -730,7 +743,7 @@ menu_action_t UI_MenuHandleKey(KEY_Code_t key, bool long_press, uint8_t *arg_out
                 }
                 return MACT_NONE;
             }
-            if (gMenuState.cursor == 17u) {
+            if (gMenuState.cursor == 20u) {
                 if (gMenuState.confirm_cnt == 0u) {
                     gMenuState.confirm_cnt = 1u;
                     flash_msg("PRESS M AGAIN:RST");
@@ -742,7 +755,7 @@ menu_action_t UI_MenuHandleKey(KEY_Code_t key, bool long_press, uint8_t *arg_out
                 }
                 return MACT_NONE;
             }
-            if (gMenuState.cursor == 18u) {
+            if (gMenuState.cursor == 21u) {
                 gMenuState.view = MVIEW_ABOUT;
                 return MACT_NONE;
             }
