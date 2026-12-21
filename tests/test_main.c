@@ -1172,6 +1172,500 @@ static void test_chatter_latency_and_drip_blit(void)
     assert(!UI_BlitNextLine(&mask));
 }
 
+/* ---- Learning upgrade: storage, scoring, Today session, QSO copy check --- */
+static uint32_t fnv(const uint8_t *p, uint32_t n)
+{
+    uint32_t h = 2166136261u;
+    while (n--) h = (h ^ *p++) * 16777619u;
+    return h;
+}
+
+static void test_learn_storage_keeps_v1(void)
+{
+    printf("[18/22] Testing v1.0.0 Records Stay Untouched & Learning Record...\n");
+    SIM_FlashReset();
+    CW_StoreInit();
+    gCwProg.lesson[0]     = 17u;
+    gCwProg.total_prompts = 690u;
+    gCwProg.win           = 0x3FFFFFFFFFFFFull;
+    gCwProg.win_n         = 50u;
+    assert(CW_StoreSaveProgress());
+    memset(&gSimFlash[0x4000], 0xFF, 0x4000u); /* as left by v1.0.0: no learning record */
+
+    /* First start on a v1.0.0 bank: every v1 byte in flash and RAM stays the same */
+    const uint32_t v1 = fnv(&gSimFlash[0xB000], 0x5000u);
+    const cw_progress_t before = gCwProg;
+    CW_StoreInit();
+    assert(memcmp(&before, &gCwProg, sizeof(before)) == 0);
+    assert(fnv(&gSimFlash[0xB000], 0x5000u) == v1);
+    assert(gCwLearnCfg.listen_check == 1u && gCwLearnCfg.auto_pace == 1u && gCwLearnCfg.qso_text == 0u);
+
+    /* Learning data survives a restart, and saving it leaves the v1 sectors alone */
+    gCwLearn.rt20[3] = 42u;
+    gCwLearnCfg.listen_check = 0u;
+    assert(CW_StoreSaveLearn() && CW_StoreSaveLearnCfg());
+    assert(fnv(&gSimFlash[0xB000], 0x5000u) == v1);
+    CW_StoreInit();
+    assert(gCwLearn.rt20[3] == 42u && gCwLearnCfg.listen_check == 0u);
+
+    /* A torn write falls back to the older copy */
+    gCwLearn.rt20[3] = 50u;
+    assert(CW_StoreSaveLearn());
+    gCwLearn.rt20[3] = 60u;
+    assert(CW_StoreSaveLearn());
+    gSimFlash[0x4000u + 40u] ^= 0x5Au;
+    CW_StoreInit();
+    assert(gCwLearn.rt20[3] == 50u || gCwLearn.rt20[3] == 60u);
+
+    /* Progress wiped by v1.0.0 (which can't see the learning record) wipes it here too */
+    gCwLearn.rt20[3] = 42u;
+    assert(CW_StoreSaveLearn());
+    CW_StoreDefaultProgress(&gCwProg);
+    assert(CW_StoreSaveProgress());
+    CW_StoreInit();
+    assert(gCwLearn.rt20[3] == 0u);
+
+    /* Guest mode writes nothing */
+    gCwCfg.train.save_progress = 0u;
+    const uint32_t all = fnv(gSimFlash, 65536u);
+    assert(CW_StoreSaveLearn() && CW_StoreSaveProgress());
+    assert(fnv(gSimFlash, 65536u) == all);
+}
+
+static void wait_think(uint32_t *t)
+{
+    uint32_t guard = 0u;
+    while (gTrainer.state != MT_ST_THINK && gTrainer.state != MT_ST_SUMMARY && guard++ < 3000u)
+        advance_ms(&gTrainer, t, 20u);
+    assert(gTrainer.state == MT_ST_THINK || gTrainer.state == MT_ST_SUMMARY);
+}
+
+static void key_prompt(uint32_t *t, uint8_t swap_sym, uint8_t swap_to)
+{
+    const uint8_t n = gTrainer.prompt_len;
+    uint8_t p[MT_PROMPT_MAX];
+    memcpy(p, gTrainer.prompt, n);
+    for (uint8_t i = 0u; i < n; i++) {
+        if (p[i] == ' ') continue;
+        key_symbol(&gTrainer, (p[i] == swap_sym) ? swap_to : p[i], t, false);
+        advance_ms(&gTrainer, t, 170u);
+    }
+}
+
+static void test_scoring_rules(void)
+{
+    printf("[19/22] Testing Sight Drill, Per-Course & Per-Character Scoring...\n");
+    SIM_FlashReset();
+    CW_StoreInit();
+    gCwCfg.train.course       = CW_COURSE_M32;
+    gCwCfg.train.confirm_tone = 0u;
+    gCwCfg.train.echo_wait_ds = 10u;
+    const uint8_t ki = (uint8_t)MORSE_Index('K');
+
+    /* 1. Sending what is on the screen never counts as copying */
+    uint32_t t = 100u;
+    MT_Start(&gTrainer, MT_MODE_KOCH_ECHO, 0x11u, t);
+    MT_ActionStartOrPause(&gTrainer, t);
+    wait_think(&t);
+    gTrainer.sight_drill = true;
+    gTrainer.prompt[0] = 'K';
+    gTrainer.prompt_len = 1u;
+    const uint8_t w0 = gTrainer.weight[1];
+    key_symbol(&gTrainer, 'K', &t, false);
+    advance_ms(&gTrainer, &t, 1200u);
+    assert(gTrainer.verdict == MT_VERDICT_RIGHT);
+    assert(gCwProg.tries[ki] == 0u && gCwProg.total_prompts == 0u && gCwProg.win_n == 0u);
+    assert(gTrainer.weight[1] == w0);
+    MT_Stop(&gTrainer, t);
+
+    /* 2. A shown echo prompt doesn't fill the lesson score either; sound only does */
+    for (uint8_t mode = EPROMPT_SOUND; mode <= EPROMPT_BOTH; mode++) {
+        gCwCfg.train.echo_prompt = mode;
+        gCwProg.win_n = 0u;
+        MT_Start(&gTrainer, MT_MODE_KOCH_ECHO, 0x12u + mode, t);
+        MT_ActionStartOrPause(&gTrainer, t);
+        wait_think(&t);
+        key_prompt(&t, 0u, 0u);
+        advance_ms(&gTrainer, &t, 1200u);
+        assert((gCwProg.win_n > 0u) == (mode == EPROMPT_SOUND));
+        MT_Stop(&gTrainer, t);
+    }
+    gCwCfg.train.echo_prompt = EPROMPT_SOUND;
+
+    /* 3. Each course has its own score: a pass in one can't unlock another */
+    SIM_FlashReset();
+    CW_StoreInit();
+    gCwProg.lesson[CW_COURSE_M32] = 5u;
+    gCwProg.win_n = 50u;    gCwProg.win = 0x3FFFFFFFFFFFFull;
+    gCwProg.newest_n = 20u; gCwProg.newest_win = 0xFFFFFu;
+    assert(MT_IsPassing(true));
+    gCwCfg.train.course = CW_COURSE_LCWO;
+    CW_StoreSelectCourse(CW_COURSE_LCWO);
+    assert(!MT_IsPassing(true) && gCwProg.win_n == 0u);
+    assert(CW_StoreSaveSettings() && CW_StoreSaveProgress() && CW_StoreSaveLearn());
+    CW_StoreInit();
+    assert(gCwCfg.train.course == CW_COURSE_LCWO && gCwProg.win_n == 0u);
+    gCwCfg.train.course = CW_COURSE_M32;
+    CW_StoreSelectCourse(CW_COURSE_M32);
+    assert(MT_IsPassing(true) && gCwProg.win == 0x3FFFFFFFFFFFFull);
+    assert(gCwProg.lesson[CW_COURSE_M32] == 5u);
+
+    /* 4. One character that keeps failing blocks the pass, until it is copied again */
+    gCwLearn.recent_n[ki] = 6u;
+    gCwLearn.recent[ki]   = 0u;
+    assert(!MT_IsPassing(true) && MT_GetBlockingSym() == 'K');
+    gCwLearn.recent_n[ki] = 8u;
+    gCwLearn.recent[ki]   = 0x3Fu; /* 6 of 8 */
+    assert(MT_IsPassing(true) && MT_GetBlockingSym() == 0u);
+
+    /* 5. Lowering nothing: unlocked lessons stay as they were */
+    assert(gCwProg.lesson[CW_COURSE_M32] == 5u);
+}
+
+typedef struct {
+    uint32_t ms;
+    uint16_t prompts, choices, words, tests, phrases;
+    bool     seen[TB_DONE + 1];
+} today_run_t;
+
+/* Learner: reacts after react_ms and answers K instead of `miss` (0 = no mistakes) */
+static today_run_t run_today(uint32_t seed, uint32_t react_ms, uint8_t miss, uint32_t *t)
+{
+    today_run_t r;
+    memset(&r, 0, sizeof(r));
+    const uint32_t t0 = *t;
+    MT_Start(&gTrainer, MT_MODE_TODAY, seed, *t);
+    for (uint32_t guard = 0u; guard < 2000u; guard++) {
+        wait_think(t);
+        if (gTrainer.state == MT_ST_SUMMARY) break;
+        r.seen[gTrainer.t_block] = true;
+        r.prompts++;
+        if (gTrainer.t_block == TB_WORDS) r.words++;
+        if (gTrainer.t_block == TB_TEST)  r.tests++;
+        assert(!gTrainer.sight_drill);
+        assert(gTrainer.reveal_prompt == (gTrainer.t_block == TB_INTRO || gTrainer.attempt > 0u) ||
+               gTrainer.attempt > 0u); /* copying: the text is never on the screen first */
+        for (uint8_t i = 0u; i < gTrainer.prompt_len; i++)
+            if (gTrainer.prompt[i] == ' ') { r.phrases++; break; }
+        advance_ms(&gTrainer, t, react_ms);
+        if (gTrainer.choice) {
+            r.choices++;
+            uint8_t idx = 9u;
+            for (uint8_t k = 0u; k < 4u; k++) {
+                for (uint8_t j = 0u; j < k; j++) assert(gTrainer.ch_opt[j] != gTrainer.ch_opt[k]);
+                if (gTrainer.ch_opt[k] == gTrainer.prompt[0]) idx = k;
+            }
+            assert(idx < 4u);
+            if (gTrainer.prompt[0] == miss) idx = (uint8_t)((idx + 1u) & 3u);
+            MT_ActionChoose(&gTrainer, idx, *t);
+            assert(gTrainer.state == MT_ST_FEEDBACK);
+        } else {
+            key_prompt(t, miss, 'K');
+        }
+        uint32_t g2 = 0u;
+        while ((gTrainer.state == MT_ST_THINK || gTrainer.state == MT_ST_ANSWER) && g2++ < 2000u)
+            advance_ms(&gTrainer, t, 20u);
+    }
+    assert(gTrainer.state == MT_ST_SUMMARY);
+    r.ms = *t - t0;
+    return r;
+}
+
+static void today_setup(uint8_t lesson)
+{
+    SIM_FlashReset();
+    CW_StoreInit();
+    gCwCfg.train.course       = CW_COURSE_M32;
+    gCwCfg.train.confirm_tone = 0u;
+    gCwCfg.train.listen_wpm   = 20u;
+    gCwCfg.train.pace_wpm     = 10u;
+    gCwCfg.train.key_wpm      = 16u;
+    gCwProg.lesson[0]         = lesson;
+    uint8_t syms[MORSE_SYMBOLS], lmin, lmax;
+    uint64_t sm;
+    (void)CW_CorporaLoadCourse(0u, 0u, gCwProg.custom_course, gCwProg.custom_len, syms, &lmin, &lmax, &sm);
+    for (uint8_t i = 0u; i < lesson; i++) {
+        gCwProg.tries[MORSE_Index(syms[i])] = 100u;
+        gCwProg.right[MORSE_Index(syms[i])] = 80u;
+    }
+}
+
+static void test_today_session(void)
+{
+    printf("[20/22] Testing Today Session, Recognition Time, Mix-Ups & Listening Checks...\n");
+    uint32_t t = 1000u;
+
+    /* 1. A learner who knows the characters: all blocks, new characters, a chart entry */
+    today_setup(5u);
+    today_run_t r = run_today(0xBEEFu, 400u, 0u, &t);
+    printf("        good learner: %lu s, %u prompts, %u listening checks, L5 -> L%u, pace 10 -> %u\n",
+           (unsigned long)(r.ms / 1000u), r.prompts, r.choices, gCwProg.lesson[0], gCwCfg.train.pace_wpm);
+    assert(r.ms > 6u * 60000u && r.ms < 11u * 60000u);
+    assert(r.seen[TB_REVIEW] && r.seen[TB_LESSON] && r.seen[TB_WORDS] && r.seen[TB_TEST]);
+    assert(!r.seen[TB_MIX]);
+    assert(r.choices > 0u && r.words > 0u && r.tests > 3u);
+    assert(gCwProg.lesson[0] > 5u && r.seen[TB_INTRO]);
+    assert(gCwLearn.today_serial == 1u && gCwLearn.hist_n == 1u);
+    assert(gCwLearn.hist[0].acc_pct == 100u && gCwLearn.hist[0].cpm > 0u);
+    assert(gCwCfg.train.pace_wpm > 10u && gCwCfg.train.listen_wpm == 20u);
+    assert(gTrainer.t_test_ok == gTrainer.t_test_all);
+    const uint8_t rt = gCwLearn.rt20[MORSE_Index('M')];
+    assert(rt >= 20u && rt <= 24u); /* 400 ms */
+    MT_Stop(&gTrainer, t);
+
+    /* everything is on flash */
+    const uint16_t prompts = (uint16_t)gCwProg.total_prompts;
+    const uint8_t  lesson  = gCwProg.lesson[0], pace = gCwCfg.train.pace_wpm;
+    CW_StoreInit();
+    assert(gCwProg.total_prompts == prompts && gCwProg.lesson[0] == lesson);
+    assert(gCwCfg.train.pace_wpm == pace && gCwLearn.hist_n == 1u && gCwLearn.today_serial == 1u);
+
+    /* 2. A learner who always hears S as K: stays on the lesson, the pair is remembered */
+    today_setup(5u);
+    gCwCfg.train.pace_wpm = 15u;
+    r = run_today(0xF00Du, 1500u, 'S', &t);
+    printf("        S-as-K learner: %lu s, lesson L%u, top mix-up %c/%c x%u, blocked by %c, pace 15 -> %u\n",
+           (unsigned long)(r.ms / 1000u), gCwProg.lesson[0], gCwLearn.mix[0].exp, gCwLearn.mix[0].got,
+           gCwLearn.mix[0].cnt, MT_GetBlockingSym(), gCwCfg.train.pace_wpm);
+    assert(gCwProg.lesson[0] == 5u);
+    assert(MT_GetBlockingSym() == 'S');
+    bool pair = false;
+    for (uint8_t i = 0u; i < CW_MIX_MAX; i++)
+        if (gCwLearn.mix[i].cnt >= 2u && gCwLearn.mix[i].exp == 'S' && gCwLearn.mix[i].got == 'K') pair = true;
+    assert(pair);
+    MT_Stop(&gTrainer, t);
+
+    /* the next session drills that pair and, once it is right, forgets it bit by bit */
+    MT_Start(&gTrainer, MT_MODE_TODAY, 0x99u, t);
+    bool drilled = false;
+    uint8_t ns = 0u, nk = 0u;
+    for (uint32_t g = 0u; g < 200u && gTrainer.t_block <= TB_MIX; g++) {
+        wait_think(&t);
+        if (gTrainer.t_block == TB_MIX && gTrainer.attempt == 0u) {
+            drilled = true;
+            if (gTrainer.prompt[0] == 'S') ns++;
+            else { assert(gTrainer.prompt[0] == 'K'); nk++; }
+        }
+        if (gTrainer.t_block > TB_MIX) break;
+        if (gTrainer.choice) {
+            for (uint8_t k = 0u; k < 4u; k++)
+                if (gTrainer.ch_opt[k] == gTrainer.prompt[0]) { MT_ActionChoose(&gTrainer, k, t); break; }
+        } else {
+            key_prompt(&t, 0u, 0u);
+        }
+        while (gTrainer.state == MT_ST_THINK || gTrainer.state == MT_ST_ANSWER) advance_ms(&gTrainer, &t, 20u);
+    }
+    assert(drilled && ns == 3u && nk == 3u);
+    MT_Stop(&gTrainer, t);
+
+    /* 3. Nobody there: pauses, scores no more than two prompts, resumes on a paddle touch */
+    today_setup(5u);
+    gCwCfg.train.echo_retries = 3u;
+    MT_Start(&gTrainer, MT_MODE_TODAY, 0x77u, t);
+    for (uint32_t g = 0u; g < 60000u && gTrainer.state != MT_ST_PAUSED; g++) advance_ms(&gTrainer, &t, 20u);
+    assert(gTrainer.state == MT_ST_PAUSED);
+    assert(gCwProg.total_prompts <= 2u);
+    const uint32_t blk = gTrainer.t_block_ms;
+    advance_ms(&gTrainer, &t, 3600000u);
+    assert(gTrainer.state == MT_ST_PAUSED && gCwProg.total_prompts <= 2u);
+    t += 5u;
+    MT_Step(&gTrainer, true, false, false, t * 1000u, t);
+    advance_ms(&gTrainer, &t, 100u);
+    assert(gTrainer.state == MT_ST_PLAY);
+    assert(gTrainer.t_block_ms - blk >= 3600000u); /* the hour away is not session time */
+    MT_Stop(&gTrainer, t);
+    assert(gCwLearn.today_serial == 0u); /* too short to count */
+
+    /* 4. Off switch: no listening checks at all */
+    today_setup(8u);
+    gCwLearnCfg.listen_check = 0u;
+    gCwLearnCfg.auto_pace    = 0u;
+    r = run_today(0x5555u, 300u, 0u, &t);
+    assert(r.choices == 0u && gCwCfg.train.pace_wpm == 10u);
+    MT_Stop(&gTrainer, t);
+
+    /* 5. Every lesson size runs through: smallest, typical, whole alphabet */
+    static const uint8_t kLes[4] = { 2u, 12u, 26u, 51u };
+    for (uint8_t i = 0u; i < 4u; i++) {
+        today_setup(kLes[i]);
+        r = run_today(0x1000u + i, 300u, 0u, &t);
+        printf("        lesson %u: %lu s, %u prompts, %u phrases\n", kLes[i],
+               (unsigned long)(r.ms / 1000u), r.prompts, r.phrases);
+        assert(r.ms < 12u * 60000u && gCwLearn.hist_n == 1u);
+        if (kLes[i] >= 26u) assert(r.phrases > 0u);
+        MT_Stop(&gTrainer, t);
+    }
+
+    /* 6. The chart ring keeps working past its size and past the counter wrap */
+    gCwLearn.hist_n = 0xFFFEu;
+    for (uint8_t i = 0u; i < 3u; i++) {
+        r = run_today(0x2000u + i, 300u, 0u, &t);
+        MT_Stop(&gTrainer, t);
+        assert(gCwLearn.hist_n >= CW_HIST_MAX);
+        assert(gCwLearn.hist[(uint16_t)(gCwLearn.hist_n - 1u) % CW_HIST_MAX].acc_pct == 100u);
+    }
+}
+
+/* One wrong first try of symbol si in the Koch echo trainer */
+static void learn_probe_wrong(uint8_t si, uint32_t *t)
+{
+    MT_Start(&gTrainer, MT_MODE_KOCH_ECHO, 0x21u, *t);
+    MT_ActionStartOrPause(&gTrainer, *t);
+    wait_think(t);
+    gTrainer.prompt[0]  = MORSE_SymAt(si);
+    gTrainer.prompt_len = 1u;
+    key_symbol(&gTrainer, 'E', t, false);
+    advance_ms(&gTrainer, t, 3000u);
+    MT_Stop(&gTrainer, *t);
+}
+
+static void test_review_spacing(void)
+{
+    printf("[21/22] Testing Session-Based Review Spacing...\n");
+    uint32_t t = 1000u;
+    today_setup(12u);
+    const uint8_t mi = (uint8_t)MORSE_Index('M');
+    uint8_t reviewed[8] = { 0 };
+    /* Answer everything right for 8 sessions; look only at the review block */
+    for (uint8_t ses = 0u; ses < 8u; ses++) {
+        MT_Start(&gTrainer, MT_MODE_TODAY, 0x300u + ses, t);
+        while (gTrainer.t_block == TB_REVIEW) {
+            wait_think(&t);
+            if (gTrainer.t_block != TB_REVIEW) break;
+            reviewed[ses]++;
+            if (gTrainer.choice) {
+                for (uint8_t k = 0u; k < 4u; k++)
+                    if (gTrainer.ch_opt[k] == gTrainer.prompt[0]) { MT_ActionChoose(&gTrainer, k, t); break; }
+            } else {
+                key_prompt(&t, 0u, 0u);
+            }
+            while (gTrainer.state == MT_ST_THINK || gTrainer.state == MT_ST_ANSWER) advance_ms(&gTrainer, &t, 20u);
+        }
+        MT_Stop(&gTrainer, t);
+        if (!gTrainer.t_counted) gCwLearn.today_serial++; /* the rest of the session */
+    }
+    printf("        characters reviewed per session:");
+    for (uint8_t i = 0u; i < 8u; i++) printf(" %u", reviewed[i]);
+    printf("\n");
+    /* right every time: due again after 1, 2 and 4 sessions, nothing in between */
+    static const uint8_t kDue[8] = { 12u, 12u, 0u, 12u, 0u, 0u, 0u, 12u };
+    assert(memcmp(reviewed, kDue, sizeof(kDue)) == 0);
+    assert(gCwLearn.box[mi] == 3u);
+    MT_Start(&gTrainer, MT_MODE_TODAY, 0x400u, t);
+    MT_Stop(&gTrainer, t);
+    learn_probe_wrong(mi, &t);
+    assert(gCwLearn.box[mi] == 0u); /* one mistake: back to every session */
+}
+
+static void say(qso_bot_t *q, const char *txt, uint32_t *t)
+{
+    for (size_t i = 0u; txt[i]; i++) {
+        if (txt[i] == ' ') QSO_OnUserWordGap(q, *t);
+        else               QSO_OnUserSym(q, (uint8_t)txt[i], *t);
+        *t += 60u;
+    }
+    *t += 2700u;
+    QSO_Step(q, *t, false);
+}
+
+static void hear(qso_bot_t *q, uint32_t *t)
+{
+    for (uint32_t g = 0u; g < 20000u && MPLAY_IsBusy(&q->player); g++) { *t += 20u; QSO_Step(q, *t, false); }
+    *t += 20u;
+    QSO_Step(q, *t, false);
+}
+
+static void test_qso_copy_check(void)
+{
+    printf("[22/22] Testing QSO Bot Copy Check, Hidden Text & Own Speed...\n");
+    SIM_FlashReset();
+    CW_StoreInit();
+    strcpy(gCwCfg.my_call, "DL1CW");
+    gCwCfg.train.listen_wpm = 20u;
+    gCwCfg.train.pace_wpm   = 10u;
+
+    qso_bot_t q;
+    uint32_t t = 0u;
+    char tmp[48];
+    QSO_Start(&q, QSO_STYLE_STANDARD, QSO_DIFF_EASY, 0x1234u, t);
+    assert(q.bot_wpm == 20u && q.bot_pace == 10u && !q.show_text);
+
+    /* Calling CQ yourself also leads to name, place and report */
+    say(&q, "CQ CQ DE DL1CW K", &t);
+    hear(&q, &t);
+    assert(q.stage == QSO_ST_WAIT_CALL && !q.call_known);
+    assert(strstr(q.hint_msg, q.bot_call) == NULL);
+    sprintf(tmp, "%s DE DL1CW", q.bot_call);
+    say(&q, tmp, &t);
+    assert(q.stage == QSO_ST_BOT_EXCH1 && q.call_known);
+    assert(strstr(q.last_bot_tx, q.bot_name) && strstr(q.last_bot_tx, q.bot_qth) && strstr(q.last_bot_tx, q.bot_rst));
+    hear(&q, &t);
+    assert(q.stage == QSO_ST_ASK && q.ask_idx == 0u);
+
+    /* "?" repeats just that piece and is not an answer */
+    say(&q, "?", &t);
+    assert(q.ask_cnt == 0u && strstr(q.last_bot_tx, q.bot_name) && !strstr(q.last_bot_tx, q.bot_qth));
+    hear(&q, &t);
+    assert(q.stage == QSO_ST_ASK);
+
+    sprintf(tmp, "NAME %s", q.bot_name);
+    say(&q, tmp, &t);
+    assert(q.ask_idx == 1u && q.ask_ok == 1u && q.ask_cnt == 1u);
+
+    /* wrong place: heard again, second try moves on but the first one is what counts */
+    say(&q, "XX", &t);
+    assert(q.ask_idx == 1u && q.ask_try == 1u);
+    hear(&q, &t);
+    say(&q, q.bot_qth, &t);
+    assert(q.ask_idx == 2u && q.ask_ok == 1u && q.ask_cnt == 2u);
+
+    /* report with cut numbers */
+    sprintf(tmp, "5%cN", q.bot_rst[1] == '9' ? 'N' : q.bot_rst[1]);
+    say(&q, tmp, &t);
+    assert(q.stage == QSO_ST_WAIT_EXCH1 && q.ask_ok == 2u && q.ask_cnt == 3u);
+    assert(gCwLearn.qso_asked == 3u && gCwLearn.qso_right == 2u);
+
+    say(&q, "R TNX UR 599 NAME CEM", &t);
+    assert(q.stage == QSO_ST_BOT_EXCH2);
+    hear(&q, &t);
+    say(&q, "FB 73", &t);
+    hear(&q, &t);
+    assert(q.stage == QSO_ST_DONE && gCwProg.qso_completed == 1u);
+    assert(strcmp(q.hint_msg, "COPIED 2 OF 3") == 0);
+
+    /* Spacing slips and one wrong letter in a long word are not copying mistakes */
+    q.stage = QSO_ST_ASK; q.ask_idx = 1u; q.ask_try = 0u;
+    strcpy(q.bot_qth, "ZURICH");
+    static const struct { const char *s; bool ok; } kC[] = {
+        { "ZU RICH", true }, { "ZURIH", true }, { "ZURIKH", true }, { "ZURICCH", true },
+        { "ZUICK", false }, { "BERN", false }, { "Z", false }, { "HCIRUZ", false },
+    };
+    for (uint8_t i = 0u; i < sizeof(kC) / sizeof(kC[0]); i++) {
+        q.ask_idx = 1u; q.ask_try = 1u; q.stage = QSO_ST_ASK;
+        say(&q, kC[i].s, &t);
+        if ((strncmp(q.hint_msg, "RIGHT", 5u) == 0) != kC[i].ok) {
+            printf("answer %s judged wrongly (%s)\n", kC[i].s, q.hint_msg);
+            assert(0);
+        }
+    }
+    /* Short names must match exactly */
+    strcpy(q.bot_name, "HANS");
+    q.ask_idx = 0u; q.ask_try = 1u; q.stage = QSO_ST_ASK;
+    say(&q, "HANK", &t);
+    assert(strncmp(q.hint_msg, "IT WAS", 6u) == 0);
+    QSO_Stop(&q);
+
+    /* Longest place and name fit the text fields */
+    for (uint32_t seed = 1u; seed < 400u; seed++) {
+        QSO_Start(&q, QSO_STYLE_STANDARD, QSO_DIFF_FAST, seed * 2654435761u, t);
+        char m[96];
+        const int n = snprintf(m, sizeof(m), "%s DE %s R GM UR %s NAME %s QTH %s <KN>", "OE1XXX/P",
+                               q.bot_call, q.bot_rst, q.bot_name, q.bot_qth);
+        assert(n > 0 && n < 64);
+        assert(6u + strlen(q.bot_name) + 7u < sizeof(q.hint_msg));
+    }
+}
+
 int main(void)
 {
     test_morse_tables();
@@ -1191,6 +1685,11 @@ int main(void)
     test_rx_goertzel_dsp_and_zerobeat();
     test_noise_proof_rx_decoder();
     test_chatter_latency_and_drip_blit();
-    printf("\nALL 17 UNIT TEST SUITES PASSED!\n");
+    test_learn_storage_keeps_v1();
+    test_scoring_rules();
+    test_today_session();
+    test_review_spacing();
+    test_qso_copy_check();
+    printf("\nALL 22 UNIT TEST SUITES PASSED!\n");
     return 0;
 }

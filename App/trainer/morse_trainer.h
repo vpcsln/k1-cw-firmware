@@ -22,6 +22,7 @@ typedef enum {
     MT_MODE_GEN,
     MT_MODE_FREE,
     MT_MODE_PADDLE,
+    MT_MODE_TODAY,      /* ~8 min daily session (append only: stored in last_mode) */
     MT_MODE_COUNT
 } mt_mode_t;
 
@@ -56,6 +57,17 @@ typedef enum {
     MT_PCHK_OK
 } mt_pchk_stage_t;
 
+/* Blocks of a Today session, in order */
+typedef enum {
+    TB_REVIEW = 0,      /* characters that are due again */
+    TB_MIX,             /* the pair the learner confuses most */
+    TB_INTRO,           /* characters of this lesson never practised before */
+    TB_LESSON,
+    TB_WORDS,           /* words, abbreviations, QSO phrases */
+    TB_TEST,            /* one-minute speed test */
+    TB_DONE
+} mt_today_t;
+
 /* Smart Coach next-step recommendation (shown on Session Summary / Milestone) */
 typedef enum {
     MT_REC_CONTINUE = 0,  /* continue current lesson / build 50-char window */
@@ -64,7 +76,8 @@ typedef enum {
     MT_REC_DRILL_WEAK,    /* focus drill on weakest chars (<80%) */
     MT_REC_TRY_WORDS,     /* switch to real words/abbrevs for variety */
     MT_REC_PACE_UP,       /* bump Farnsworth pace +1 WPM */
-    MT_REC_TRY_QSO        /* full alphabet ready -> launch QSO Bot! */
+    MT_REC_TRY_QSO,       /* full alphabet ready -> launch QSO Bot! */
+    MT_REC_TODAY_DONE     /* Today session finished */
 } mt_rec_kind_t;
 
 typedef struct {
@@ -93,6 +106,34 @@ typedef struct {
     uint8_t       g_trial;        /* trial counter within guided step */
     uint8_t       g_explore_mask; /* bit0=DIT run, bit1=DAH run, bit2=MIX/squeeze */
     uint8_t       g_learn_streak; /* 0..3 consecutive right in Learn/Intro */
+
+    /* Today session */
+    mt_today_t    t_block;
+    uint8_t       t_cnt;          /* prompts asked in this block */
+    uint8_t       t_ok;           /* first tries right in the mix-up drill */
+    uint8_t       t_mix[2];       /* pair being drilled */
+    uint8_t       t_timeouts;     /* unanswered prompts in a row */
+    bool          t_counted;      /* this session already moved the review clock */
+    uint64_t      t_asked;        /* lesson positions already reviewed */
+    uint32_t      t_block_ms;     /* block start, shifted by pauses */
+    uint32_t      t_lesson_end_ms;
+    uint32_t      pause_ms;       /* when the current pause began (0 = running) */
+    uint16_t      t_test_all;     /* speed test: characters asked / right */
+    uint16_t      t_test_ok;
+    uint32_t      t_rt_sum;       /* speed test: recognition times */
+    uint16_t      t_rt_n;
+    cw_hist_t     t_result;
+
+    /* Listening check: answer on keys 1-4 */
+    bool          choice;
+    uint8_t       ch_opt[4];
+
+    /* Recognition time: end of sound -> first paddle touch */
+    uint32_t      think_ms;
+    uint16_t      rt_ms;          /* 0 = not measured */
+    bool          rt_armed;
+    bool          pace_dirty;     /* pace_wpm changed, save settings at the end */
+    uint8_t       file_gen;
 
     /* Adaptive character weights (Morserino-32 / Alt2 model) */
     uint8_t       weight[MORSE_SYMBOLS];
@@ -215,6 +256,7 @@ void     MT_ActionPreviewStep(mtrain_t *mt, int8_t delta, uint32_t now_ms);
 void     MT_ActionCyclePromptMode(mtrain_t *mt);
 void     MT_ActionSwapPaddles(mtrain_t *mt);
 bool     MT_ActionAddNextChar(mtrain_t *mt, uint32_t now_ms);
+void     MT_ActionChoose(mtrain_t *mt, uint8_t idx, uint32_t now_ms); /* listening check, idx 0..3 */
 void     MT_ActionFreeClear(mtrain_t *mt);
 void     MT_ActionFreePlayMem(mtrain_t *mt, uint8_t mem_idx, uint32_t now_ms);
 
@@ -223,6 +265,8 @@ uint8_t  MT_Popcount64(uint64_t x);
 uint8_t  MT_GetWindowPct(void);
 uint8_t  MT_GetNewestPct(void);
 bool     MT_IsPassing(bool check_newest);
+bool     MT_IsIntro(const mtrain_t *mt);
+uint8_t  MT_GetBlockingSym(void);  /* character that keeps the lesson from passing, or 0 */
 int8_t   MT_GetWeakestSymIdx(const uint8_t *course_syms, uint8_t lesson);
 bool     MT_UnlockNextLesson(void);
 void     MT_SetLesson(uint8_t new_lesson);

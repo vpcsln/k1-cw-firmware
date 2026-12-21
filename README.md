@@ -44,11 +44,19 @@
 All training modes run inside a **hard zero-RF local audio session** (`CW_RF_LocalBegin`: PLL/VCO/PA off, speaker sidetone only).
 
 ### Training Modes
+0. **Today Session (about 8 minutes, hold `MENU` on the home screen or `F + 1`, `1`)**:
+   - Runs without choices: `Review (characters that are due) -> the pair you confuse most, side by side -> new characters -> current lesson -> words & QSO phrases -> one-minute speed test`. Prompts are sound only.
+   - **Review spacing** counts finished sessions, because the radio has no clock: a character that is copied right comes back after 1, 2, 4, 8, 16, then 32 sessions; a mistake brings it back to every session.
+   - **Recognition time**: from the end of the sound to the first paddle touch. Slow characters (over 0.6 s) and weak ones are drawn more often.
+   - **Listening checks**: some prompts are answered on keys `1-4`, so a sending slip isn't scored as a copying mistake (`Trainer Options > Listen Check`).
+   - **Auto pace**: gaps between characters shrink by 1 WPM when at least 11 of 12 longer prompts are right and grow when fewer than 60% are (`Trainer Options > Auto Pace`). Character speed is never changed.
+   - Pauses by itself when nobody answers; touch the paddle to go on.
 1. **Guided Course (Alt2 14-Step Coach VM + Full Resume Persistence)**:
    - Automatic progression from scratch: `Paddle Check -> Explore Keying (3-pill DIT/DAH/MIX checklist + scrolling decode + *:SKIP) -> Per-Lesson Loop (Intro 3x -> Listen 4x3 -> Sight Drill 3x4 -> Echo Warmup 8 -> Words/Abbrevs Warmup 5 -> Master Char >=90% over 50 chars + >=80% newest with anti-boredom 1-char/2-char/word interleaving) -> Smart Coach Milestone Summary -> Post-Course Stages (Groups of 3 -> Words -> Abbreviations -> Callsigns -> Speed +1 WPM) -> Mixed Mastery / QSO Bot`.
    - Exact mid-session step, trial, and adaptive weakness weights persist to A/B CRC32 flash (both every 10 prompts and on exit) so quitting or powering off mid-lesson resumes seamlessly where you left off.
 2. **Smart Coach Session Summary (`MT_ST_SUMMARY`)**:
    - Analyzes session accuracy, 50-char rolling window, newest-char mastery, weakest symbols, and Farnsworth speed gap to recommend and launch the exact best next action in one `MENU` press: **Unlock & Learn Next Char**, **Drill Weakest Chars** (auto-populates Practice Set), **Continue Guided Step**, **Try Real Words**, **Pace Up +1 WPM**, or **Launch QSO Bot**.
+   - **What passes a lesson**: 90% of the last 50 characters, 80% of the newest one, and no single character under 75% of its recent tries. Each course keeps its own score, and text that was on the screen never counts as copied.
 3. **Koch Trainer (5 Curricula)**:
    - **Morserino-32** (51 symbols), **LCWO** (40), **CW Academy** (40, with official session stops), **LICW** (40, with Carousel 0–13 rotation), and **Custom Course**.
    - **Learn New Character** (2× large character, graphical dot-dash blocks, 3-in-a-row streak pips), **Preview / Hear Chars**, **Koch CW Generator**, and **Koch Echo Trainer**.
@@ -62,12 +70,15 @@ All training modes run inside a **hard zero-RF local audio session** (`CW_RF_Loc
    - ARRL Farnsworth (Listen WPM + Pace WPM) or Manual Inter-Char / Inter-Word spacing (`ICS` 3–45 dits, `IWS` 7–105 dits).
    - Display modes (`OFF`, `CHAR`, `WORD`), **Each Word 2x** (`OFF`, `2x`, `2x Less-ICS`, `2x True-WPM`), **Auto-Stop** (`DIT=Repeat`, `DAH=Next`), Max Words limit, and **Weak-Char Boost** (`3x Mod`, `8x Strong`).
 6. **QSO Bot (`App/trainer/qso_bot.c`)**:
-   - Interactive simulated CW QSOs in **Standard**, **SOTA/POTA**, and **Contest** styles at **Easy / Normal / Fast** speeds with continent-matched DX callsigns, names, QTHs, rigs, antennas, weather, and SOTA/POTA refs.
+   - The other station's text stays hidden (`0` shows it, `Trainer Options > QSO Text` makes that permanent). After its first over you key the **name, place and report** you heard; `?` repeats just that detail.
+   - Follows your own trainer speed: **Easy** = the same, **Normal** = pace +2 WPM, **Fast** = +3 WPM characters and +5 WPM pace.
+   - Interactive simulated CW QSOs in **Standard**, **SOTA/POTA**, and **Contest** styles with continent-matched DX callsigns, names, QTHs, rigs, antennas, weather, and SOTA/POTA refs.
    - Recognizes cut numbers (`5NN`) and live operator commands (`AGN`, `RPT`, `?`, `QRS`, `QRQ`).
 7. **Free Keying Practice** (scrolling 3-line decode + live DIT/DAH/PTT indicators + memory triggers + 7-dit word erase / 10-dit clear) and **Hardware Paddle Check** (live DIT/DAH/PTT boxes + `REG_64` diagnostic readout).
-8. **2-Page Progress Dashboard**:
+8. **3-Page Progress Dashboard**:
    - **Page 1**: Course lesson progress bar, 50-char rolling window, newest-char mastery, total prompts/accuracy/streak/minutes/QSOs, weakest character, and one-press `Add Next Char`.
-   - **Page 2**: Per-character mastery bars (`%`, `NEW`, `LOCK`) and one-press **Practice Set (`P`)** toggling.
+   - **Page 2**: Per-character mastery bars (`%`, `NEW`, `LOCK`), recognition time in seconds, and one-press **Practice Set (`P`)** toggling.
+   - **Page 3**: Chart of the last 32 speed tests (accuracy, pace, recognition time) and your most frequent mix-ups.
 9. **4 Named Snapshots** & **Guest Mode**:
    - Save/recall 4 full trainer + keyer presets; toggle `Save Progress = OFF` for Guest mode.
 
@@ -75,11 +86,15 @@ All training modes run inside a **hard zero-RF local audio session** (`CW_RF_Loc
 
 ## Persistent Storage (Dual-Copy A/B Atomic CRC32)
 
-All data is stored in the per-bank external PY25Q16 flash tail (`0x00B000–0x00FFFF`, automatically bank-shifted per multiboot slot):
+All data is stored in the per-bank external PY25Q16 flash tail (`0x004000–0x00FFFF`, automatically bank-shifted per multiboot slot):
 
+- `0x004000 / 0x005000`: Learning record since v1.1.0 (recognition times, review spacing, mix-ups, speed tests, scores of the other courses).
+- `0x006000 / 0x007000`: Learning options since v1.1.0 (Listen Check, Auto Pace, QSO Text).
 - `0x00B000 / 0x00C000`: Settings, 8 CW Memories, 4 Snapshots, 32 CW Channels (A/B alternating with sequence number + CRC32).
 - `0x00D000 / 0x00E000`: Trainer Progress across all 5 courses, per-symbol tries/right/heard counters, 50-char & 20-char rolling windows, Practice Set, Custom Course, and File Player bookmark (A/B atomic CRC32).
 - `0x00F000`: 4 KiB Custom File Player text buffer (uploadable over USB via `host/k1cw_tool.py`).
+
+The settings and progress records keep their exact v1.0.0 layout, so you can go back to v1.0.0 without losing progress. Never append fields to them: v1.0.0 rejects a longer record and starts again at lesson 2.
 
 ---
 
@@ -91,10 +106,10 @@ All data is stored in the per-bank external PY25Q16 flash tail (`0x00B000–0x00
 | `UP` / `DOWN` | Zero-mute **Virtual VFO flywheel** (tap = 1 step immediately, hold = smooth accelerating glide) |
 | `0–9` | Direct frequency entry (`EXIT` = clear, `MENU` = apply) |
 | `*` (short / long) | Short: Cycle RX decoder SNR margin (`+4..+12 dB`) · Long: **Auto-Zero-Beat** onto CW carrier |
-| `MENU` | Open 2-level Hierarchical Main Menu |
+| `MENU` (short / long) | Short: Open 2-level Hierarchical Main Menu · Long: start the **Today session** |
 | `EXIT` | Clear RX/TX decoded text panes |
 | `F + MENU` | Open **CW Pan-Tuner & ±16 kHz Band-Scan** (`1/3`: ±10 Hz, `4/6`: ±100 Hz, `7/9`: ±1 kHz, `5`: Auto-ZB, `F`: Scan) |
-| `F + 1` | Open **Quick Mode Hub** (8 training modes in 1 keypress) |
+| `F + 1` | Open **Quick Mode Hub** (9 entries, `1` = Today) |
 | `F + 2` | Open **CW Memories** popup (`1–8`/`MENU` send, `*` edit) |
 | `F + 3` | Open **CW Channels** picker (`MENU` = tune, `*` = save current freq) |
 | `F + 4` | Toggle **Practice Mode** (Zero RF vs Break-In TX) |
@@ -111,7 +126,8 @@ All data is stored in the per-bank external PY25Q16 flash tail (`0x00B000–0x00
 ### Hierarchical Menu & Training Screens
 - **Main Menu**: `1–6` jumps straight to any category (`Transceiver`, `Guided Course`, `Morse Trainer`, `Progress/Stat`, `Keyer & Audio`, `Radio & Sys`); `MENU` opens an inline value slider (`UP/DOWN` adjust, `MENU` save, `EXIT` cancel).
 - **Inside Trainer**: `UP/DOWN` adjust WPM (or browse chars in Preview), `*` Repeat / Pause, `MENU` opens the Context Action Panel (`Resume`, `Repeat`, `Skip`, `Submit`, `Prompt Display`, `Add Next Char`, `Swap Paddles`, `End Session`), `EXIT` saves progress and exits cleanly.
-- **QSO Bot**: `*` repeat DX over, `F` next DX station, `EXIT` end session.
+- **QSO Bot**: `*` repeat DX over, `F` next DX station, `0` show/hide the text, `EXIT` end session.
+- **Listening check**: `1–4` pick the character you heard; keying it works too.
 
 ---
 
@@ -127,7 +143,7 @@ Outputs `build/CW/k1cw.bin` (packaged firmware + assets), `build/CW/k1cw.image.b
 ```bash
 make -C tests all
 ```
-Runs all 16 host test suites (Morse tables, 5-mode keyer, RX/TX decoder, corpora, A/B CRC32 storage & failover, Echo/join/progression, QSO Bot, hierarchical menu, crisp 2 ms/3 ms debouncer & latched closures, `<ERR>` 7-dit/10-dit erase commands, Guided Explore Keying & mid-session persistence, Smart Coach recommendations, 24 kHz DAC1 raised-cosine sidetone synth, Pro Iambic B + phase-locked clock, 13-bin Goertzel RX DSP + Auto-Zero-Beat accuracy, and 30 s static/QRN noise-proof RX decoder) with `-Wall -Wextra -Werror` and renders all 26 LCD screens into `tests/screenshots/`.
+Runs all 22 host test suites (Morse tables, 5-mode keyer, RX/TX decoder, corpora, A/B CRC32 storage & failover, Echo/join/progression, QSO Bot, hierarchical menu, crisp 2 ms/3 ms debouncer & latched closures, `<ERR>` 7-dit/10-dit erase commands, Guided Explore Keying & mid-session persistence, Smart Coach recommendations, 24 kHz DAC1 raised-cosine sidetone synth, Pro Iambic B + phase-locked clock, 13-bin Goertzel RX DSP + Auto-Zero-Beat accuracy, and 30 s static/QRN noise-proof RX decoder, v1.0.0 record compatibility, lesson scoring rules, simulated Today sessions, review spacing, QSO copy check) with `-Wall -Wextra -Werror` and renders all 37 LCD screens into `tests/screenshots/`.
 
 ### 3. Multiboot Slot Installation (Safe — Never Overwrites Main)
 Install `build/CW/k1cw.bin` into a user multiboot slot (e.g. Slot 1) using `k1ctl` or UV Studio:
@@ -145,6 +161,10 @@ Hold `MENU` while powering on the radio to open the multiboot switcher and selec
 ./host/k1cw_tool.py upload-text article.txt
 ./host/k1cw_tool.py cat FA
 ./host/k1cw_tool.py monitor
+./host/k1cw_tool.py history                # speed tests of your Today sessions
+./host/k1cw_tool.py backup                 # save all settings & progress to ~/k1cw-backups
+./host/k1cw_tool.py show FILE              # read a backup
+./host/k1cw_tool.py compare OLD NEW        # are settings & progress the same?
 ```
 
 ---

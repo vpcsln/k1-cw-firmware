@@ -30,7 +30,7 @@ if(GIT_FOUND AND EXISTS "${CMAKE_SOURCE_DIR}/.git")
 endif()
 
 if(NOT VERSION_STRING)
-    set(VERSION_STRING "v1.0.0")
+    set(VERSION_STRING "v1.1.0")
 endif()
 if(NOT EDITION_STRING)
     set(EDITION_STRING "CW")

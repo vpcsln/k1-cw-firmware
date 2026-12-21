@@ -14,10 +14,17 @@
 #define STORE_PROG_ADDR_A   0x00D000u
 #define STORE_PROG_ADDR_B   0x00E000u
 #define STORE_FILE_ADDR     0x00F000u
+/* Added after v1.0.0, which never touches these sectors */
+#define STORE_LEARN_ADDR_A  0x004000u
+#define STORE_LEARN_ADDR_B  0x005000u
+#define STORE_LCFG_ADDR_A   0x006000u
+#define STORE_LCFG_ADDR_B   0x007000u
 
 #define STORE_MAGIC_CFG     0x5343314Bu /* "K1CS" */
 #define STORE_MAGIC_PROG    0x5043314Bu /* "K1CP" */
 #define STORE_MAGIC_FILE    0x4643314Bu /* "K1CF" */
+#define STORE_MAGIC_LEARN   0x4C43314Bu /* "K1CL" */
+#define STORE_MAGIC_LCFG    0x4F43314Bu /* "K1CO" */
 #define STORE_VERSION       1u
 
 typedef struct {
@@ -31,10 +38,24 @@ typedef struct {
 _Static_assert(sizeof(store_hdr_t) + sizeof(cw_settings_t) <= 4096u, "cw_settings_t exceeds 4 KiB sector");
 _Static_assert(sizeof(store_hdr_t) + sizeof(cw_progress_t) <= 4096u, "cw_progress_t exceeds 4 KiB sector");
 _Static_assert(sizeof(store_hdr_t) + CW_FILE_MAX_BYTES <= 4096u,     "cw file buffer exceeds 4 KiB sector");
+_Static_assert(sizeof(store_hdr_t) + sizeof(cw_learn_t) <= 4096u,    "cw_learn_t exceeds 4 KiB sector");
+/* Frozen v1.0.0 layouts: changing either size loses progress on a downgrade. */
+_Static_assert(sizeof(cw_settings_t) == 1340u, "v1 settings record layout must not change");
+_Static_assert(sizeof(cw_progress_t) == 400u,  "v1 progress record layout must not change");
 
 cw_settings_t gCwCfg;
 cw_progress_t gCwProg;
+cw_learn_t     gCwLearn;
+cw_learn_cfg_t gCwLearnCfg;
 
+char    gCwFileBuf[CW_FILE_BUF_SIZE];
+bool    gCwFileBusy;
+uint8_t gCwFileGen;
+
+static uint32_t s_learn_seq = 0u;
+static uint8_t  s_learn_copy = 0u;
+static uint32_t s_lcfg_seq = 0u;
+static uint8_t  s_lcfg_copy = 0u;
 static uint32_t s_cfg_seq  = 0u;
 static uint8_t  s_cfg_copy = 0u;
 static uint32_t s_prog_seq = 0u;
@@ -344,6 +365,69 @@ static void clamp_progress(cw_progress_t *p)
     if (p->custom_len > MORSE_SYMBOLS)     p->custom_len = MORSE_SYMBOLS;
 }
 
+static void default_learn(void)
+{
+    memset(&gCwLearn, 0, sizeof(gCwLearn));
+    gCwLearn.win_course   = (gCwCfg.train.course < CW_COURSE_COUNT) ? gCwCfg.train.course : 0u;
+    gCwLearn.prog_prompts = gCwProg.total_prompts;
+}
+
+static void default_learn_cfg(void)
+{
+    memset(&gCwLearnCfg, 0, sizeof(gCwLearnCfg));
+    gCwLearnCfg.listen_check = 1u;
+    gCwLearnCfg.auto_pace    = 1u;
+}
+
+static void load_learn(void)
+{
+    if (!read_ab_record(STORE_LCFG_ADDR_A, STORE_LCFG_ADDR_B, STORE_MAGIC_LCFG,
+                        &gCwLearnCfg, sizeof(gCwLearnCfg), &s_lcfg_seq, &s_lcfg_copy))
+    {
+        default_learn_cfg();
+        s_lcfg_seq  = 0u;
+        s_lcfg_copy = 1u;
+    }
+
+    if (!read_ab_record(STORE_LEARN_ADDR_A, STORE_LEARN_ADDR_B, STORE_MAGIC_LEARN,
+                        &gCwLearn, sizeof(gCwLearn), &s_learn_seq, &s_learn_copy))
+    {
+        s_learn_seq  = 0u;
+        s_learn_copy = 1u;
+        default_learn();
+    } else if (gCwProg.total_prompts + 64u < gCwLearn.prog_prompts) {
+        /* v1.0.0 was used to wipe the progress: old recognition data must not survive.
+         * (A lost last save only costs a few prompts, never this many.) */
+        default_learn();
+    }
+
+    if (gCwLearn.win_course >= CW_COURSE_COUNT) gCwLearn.win_course = 0u;
+    if (gCwLearn.pace_n > 16u) gCwLearn.pace_n = 0u;
+    for (uint8_t i = 0u; i < MORSE_SYMBOLS; i++) {
+        if (gCwLearn.recent_n[i] > 8u) gCwLearn.recent_n[i] = 8u;
+        if (gCwLearn.box[i] > 5u)      gCwLearn.box[i] = 5u;
+    }
+    CW_StoreSelectCourse(gCwCfg.train.course);
+}
+
+void CW_StoreSelectCourse(uint8_t course)
+{
+    if (course >= CW_COURSE_COUNT || course == gCwLearn.win_course)
+        return;
+    cw_window_t *out = &gCwLearn.park[gCwLearn.win_course];
+    out->win        = gCwProg.win;
+    out->win_n      = gCwProg.win_n;
+    out->newest_win = gCwProg.newest_win;
+    out->newest_n   = gCwProg.newest_n;
+
+    cw_window_t *in = &gCwLearn.park[course];
+    gCwProg.win        = in->win;
+    gCwProg.win_n      = (in->win_n <= 50u) ? in->win_n : 50u;
+    gCwProg.newest_win = in->newest_win;
+    gCwProg.newest_n   = (in->newest_n <= 20u) ? in->newest_n : 20u;
+    gCwLearn.win_course = course;
+}
+
 void CW_StoreSyncDriverShim(void)
 {
     gEeprom.BACKLIGHT_TIME = gCwCfg.backlight_time;
@@ -378,6 +462,8 @@ void CW_StoreInit(void)
         clamp_progress(&gCwProg);
     }
 
+    load_learn();
+
     /* Seed default File Player text if Sector 4 is empty */
     store_hdr_t fh;
     PY25Q16_ReadBuffer(STORE_FILE_ADDR, &fh, sizeof(fh));
@@ -407,9 +493,27 @@ bool CW_StoreSaveProgress(void)
                            &gCwProg, sizeof(gCwProg), &s_prog_seq, &s_prog_copy);
 }
 
+bool CW_StoreSaveLearn(void)
+{
+    if (!gCwCfg.train.save_progress)
+        return true; /* Guest mode */
+    gCwLearn.prog_prompts = gCwProg.total_prompts;
+    return write_ab_record(STORE_LEARN_ADDR_A, STORE_LEARN_ADDR_B, STORE_MAGIC_LEARN,
+                           &gCwLearn, sizeof(gCwLearn), &s_learn_seq, &s_learn_copy);
+}
+
+bool CW_StoreSaveLearnCfg(void)
+{
+    return write_ab_record(STORE_LCFG_ADDR_A, STORE_LCFG_ADDR_B, STORE_MAGIC_LCFG,
+                           &gCwLearnCfg, sizeof(gCwLearnCfg), &s_lcfg_seq, &s_lcfg_copy);
+}
+
 void CW_StoreResetProgress(void)
 {
     CW_StoreDefaultProgress(&gCwProg);
+    default_learn();
+    (void)write_ab_record(STORE_LEARN_ADDR_A, STORE_LEARN_ADDR_B, STORE_MAGIC_LEARN,
+                          &gCwLearn, sizeof(gCwLearn), &s_learn_seq, &s_learn_copy);
     /* Always commit explicit reset even if guest mode is toggled on */
     (void)write_ab_record(STORE_PROG_ADDR_A, STORE_PROG_ADDR_B, STORE_MAGIC_PROG,
                           &gCwProg, sizeof(gCwProg), &s_prog_seq, &s_prog_copy);
@@ -419,6 +523,8 @@ void CW_StoreFactoryReset(void)
 {
     CW_StoreDefaultSettings(&gCwCfg);
     (void)CW_StoreSaveSettings();
+    default_learn_cfg();
+    (void)CW_StoreSaveLearnCfg();
     CW_StoreResetProgress();
 }
 
@@ -461,6 +567,11 @@ bool CW_StoreRecallSnapshot(uint8_t slot)
     gCwCfg.pitch_hz   = sn->pitch_hz;
     gCwCfg.tone_shift = sn->tone_shift;
     gCwCfg.train      = sn->train;
+    if (gCwCfg.train.course != gCwLearn.win_course) {
+        CW_StoreSelectCourse(gCwCfg.train.course);
+        (void)CW_StoreSaveProgress();
+        (void)CW_StoreSaveLearn();
+    }
     return CW_StoreSaveSettings();
 }
 

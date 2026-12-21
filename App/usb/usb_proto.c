@@ -9,6 +9,7 @@
 #include "cw/cw_storage.h"
 #include "driver/crc.h"
 #include "driver/mb_flash.h"
+#include "driver/py25q16.h"
 #include "driver/vcp.h"
 #include "external/printf/printf.h"
 #include "fw_assets.h"
@@ -19,6 +20,10 @@
 #include "version.h"
 
 usb_cat_req_t gUsbCatReq;
+
+/* Raw external-flash read (0x0738), same limits as the F4HWN dump protocol */
+#define EXT_READ_CHUNK  128u
+#define EXT_FLASH_SIZE  0x00200000u
 
 /* ---- F4HWN / UV Studio / k1ctl binary protocol constants ---------------- */
 static const uint8_t kObf[16] = {
@@ -45,9 +50,7 @@ static char     s_line[128];
 static uint8_t  s_line_len = 0u;
 
 /* File upload accumulator (!FILEBEGIN / !F <chunk> / !FILEEND) */
-static bool     s_file_rx_active = false;
-static char     s_file_rx_buf[1024];
-static uint16_t s_file_rx_len = 0u;
+static uint16_t s_file_rx_len = 0u; /* text collects in gCwFileBuf while gCwFileBusy */
 
 void USB_ProtoInit(void)
 {
@@ -55,7 +58,7 @@ void USB_ProtoInit(void)
     s_rx_read        = VCP_RxBufPointer;
     s_bin_state      = 0u;
     s_line_len       = 0u;
-    s_file_rx_active = false;
+    gCwFileBusy      = false;
 }
 
 static void send_bin_reply(const void *payload, uint16_t len)
@@ -192,6 +195,35 @@ static void handle_bin_command(const uint8_t *buf, uint16_t total_len)
             send_bin_reply(&rep, sizeof(rep));
             break;
         }
+        case 0x0738u: { /* read raw external flash by physical address (read only) */
+            if (size != 10u) break;
+            gSerialConfigCountDown_500ms = 12u;
+            const uint32_t addr = rd_u32(data);
+            const uint16_t len  = rd_u16(data + 4u);
+            struct __attribute__((packed)) {
+                bin_hdr_t hdr;
+                uint32_t  addr;
+                uint16_t  size;
+                uint8_t   st;
+                uint8_t   body[EXT_READ_CHUNK];
+            } rep;
+            memset(&rep, 0, sizeof(rep));
+            if (rd_u32(data + 6u) != s_session_ts)
+                rep.st = MB_ERR_AUTH;
+            else if (len == 0u || len > sizeof(rep.body) ||
+                     addr > EXT_FLASH_SIZE || len > EXT_FLASH_SIZE - addr)
+                rep.st = MB_ERR_SIZE;
+            else {
+                PY25Q16_ReadBufferPhysical(addr, rep.body, len);
+                rep.st   = MB_OK;
+                rep.size = len;
+            }
+            rep.hdr.id   = 0x0739u;
+            rep.hdr.size = (uint16_t)(7u + rep.size);
+            rep.addr     = addr;
+            send_bin_reply(&rep, (uint16_t)(11u + rep.size));
+            break;
+        }
         case 0x0750u: { /* asset info */
             if (size < 1u) break;
             gSerialConfigCountDown_500ms = 12u;
@@ -307,6 +339,20 @@ static void handle_ascii_cmd(const char *cmd)
                     (unsigned)gCwProg.total_minutes, (unsigned)gCwProg.total_sessions,
                     (unsigned)gCwProg.qso_completed, (unsigned)gCwProg.best_streak);
             send_str(rep);
+        } else if (strcmp(cmd, "!HIST") == 0) {
+            /* Speed tests, oldest first: accuracy %, pace WPM, recognition ms, right chars/min */
+            const uint8_t n = (gCwLearn.hist_n < CW_HIST_MAX) ? (uint8_t)gCwLearn.hist_n : CW_HIST_MAX;
+            for (uint8_t i = 0u; i < n; i++) {
+                const cw_hist_t *e = &gCwLearn.hist[(uint16_t)(gCwLearn.hist_n - n + i) % CW_HIST_MAX];
+                sprintf(rep, "HIST %u ACC=%u PACE=%u RT=%u CPM=%u\r\n",
+                        (unsigned)(gCwLearn.hist_n - n + i + 1u), (unsigned)e->acc_pct,
+                        (unsigned)e->pace_wpm, (unsigned)(e->rt20 * CW_RT_UNIT_MS), (unsigned)e->cpm);
+                send_str(rep);
+            }
+            sprintf(rep, "OK HIST=%u TODAY=%u QSOCOPY=%u/%u\r\n", (unsigned)n,
+                    (unsigned)gCwLearn.today_serial, (unsigned)gCwLearn.qso_right,
+                    (unsigned)gCwLearn.qso_asked);
+            send_str(rep);
         } else if (strncmp(cmd, "!CALL ", 6u) == 0) {
             strncpy(gCwCfg.my_call, cmd + 6u, sizeof(gCwCfg.my_call) - 1u);
             gCwCfg.my_call[sizeof(gCwCfg.my_call) - 1u] = '\0';
@@ -319,20 +365,21 @@ static void handle_ascii_cmd(const char *cmd)
             (void)CW_StoreSaveSettings();
             send_str("OK MEM SAVED\r\n");
         } else if (strcmp(cmd, "!FILEBEGIN") == 0) {
-            s_file_rx_active = true;
+            gCwFileBusy = true;
+            gCwFileGen++;
             s_file_rx_len    = 0u;
             send_str("OK FILEBEGIN\r\n");
-        } else if (strncmp(cmd, "!F ", 3u) == 0 && s_file_rx_active) {
+        } else if (strncmp(cmd, "!F ", 3u) == 0 && gCwFileBusy) {
             const char *chunk = cmd + 3u;
-            while (*chunk && s_file_rx_len + 2u < sizeof(s_file_rx_buf))
-                s_file_rx_buf[s_file_rx_len++] = *chunk++;
-            if (s_file_rx_len + 1u < sizeof(s_file_rx_buf))
-                s_file_rx_buf[s_file_rx_len++] = ' ';
+            while (*chunk && s_file_rx_len + 2u < sizeof(gCwFileBuf))
+                gCwFileBuf[s_file_rx_len++] = *chunk++;
+            if (s_file_rx_len + 1u < sizeof(gCwFileBuf))
+                gCwFileBuf[s_file_rx_len++] = ' ';
             send_str("OK\r\n");
-        } else if (strcmp(cmd, "!FILEEND") == 0 && s_file_rx_active) {
-            s_file_rx_active = false;
-            s_file_rx_buf[s_file_rx_len] = '\0';
-            (void)CW_StoreWriteFileText(s_file_rx_buf, s_file_rx_len);
+        } else if (strcmp(cmd, "!FILEEND") == 0 && gCwFileBusy) {
+            gCwFileBusy = false;
+            gCwFileBuf[s_file_rx_len] = '\0';
+            (void)CW_StoreWriteFileText(gCwFileBuf, s_file_rx_len);
             sprintf(rep, "OK FILE SAVED %uB\r\n", (unsigned)s_file_rx_len);
             send_str(rep);
         } else if (strcmp(cmd, "!RESETPROG") == 0) {
