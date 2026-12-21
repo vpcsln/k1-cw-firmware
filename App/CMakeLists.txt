@@ -35,6 +35,8 @@ target_sources(App INTERFACE
     # Pure CW Core
     cw/morse_tables.c
     cw/cw_storage.c
+    cw/cw_audio.c
+    cw/cw_rx_dsp.c
     cw/cw_keyer.c
     cw/cw_decoder.c
     cw/cw_rf.c

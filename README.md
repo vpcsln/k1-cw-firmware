@@ -12,9 +12,9 @@
 
 | Resource | Used | Limit | Usage | Free |
 | :--- | ---: | ---: | ---: | ---: |
-| **Internal Flash** (`k1cw.image.bin`) | 83,540 B | 120,832 B (118 KiB) | 69.1% | 37,292 B |
-| **SRAM** (`.data` + `.noncacheable` + `.mb_workspace` + `.bss`) | 13,648 B | 16,384 B (16 KiB) | 83.3% | 2,736 B |
-| **Pre-overlay RAM** (`.data` + `.noncacheable`) | 408 B | 640 B (`0x280`) | 63.8% | 232 B |
+| **Internal Flash** (`k1cw.image.bin`) | 93,948 B | 120,832 B (118 KiB) | 77.8% | 26,884 B |
+| **SRAM** (`.data` + `.noncacheable` + `.mb_workspace` + `.bss`) | 14,816 B | 16,384 B (16 KiB) | 90.4% | 1,568 B |
+| **Pre-overlay RAM** (`.data` + `.noncacheable`) | 404 B | 640 B (`0x280`) | 63.1% | 236 B |
 | **External `FW_ASSETS`** (`k1cw.assets.bin`) | 9,592 B | 16,384 B (16 KiB) | 58.5% | 6,792 B |
 | **Multiboot RAM stub** (`check_mb_ramfunc`) | 888 B | Isolated | OK (83 branches checked) | — |
 
@@ -22,19 +22,20 @@
 
 ## Pure CW Transceiver Features
 
-- **Pure CW RX (`App/cw/cw_rf.c`)**: Zero-IF USB (`AF=5`), narrowest ~1.7 kHz IF filter (`REG_43 = 0x0058`), AFC disabled, RX AF noise gate disabled, pitch offset (400–1000 Hz), RIT (`±9.99 kHz`), selectable AGC (Auto/Fast/Slow/Manual), pure RSSI squelch, and read-only factory TX/RX calibration (`0x010000`).
-- **Clean A1A CW TX & Click-Free Sidetone**: Raised-cosine 16-step APC setpoint keying (`~4–5 ms` edges), VHF VR floor guard (`>= 20`), band-aware PA gate settling (25 ms VHF / 80 ms UHF), Practice mode (`break_in = 0`, zero RF), and raised-cosine `BK4819 REG_70` envelope sidetone (`~2.45 ms` local / `4 ms` TX) eliminating key-click and short-touch audio artifacts.
-- **5-Mode Precision Keyer & Per-Contact Debouncer (`App/cw/cw_keyer.c`)**:
-  - Independent per-contact asymmetric Kenneth Kuhn integrator debouncer (crisp 4 ms press qualification, 6 ms release hysteresis, latched rising-edge capture so quick taps during LCD updates are never dropped, rejecting sub-4 ms paddle brushes and `REG_64` squeeze spikes).
+- **Pure CW RX & Zero-Mute Smooth VFO (`App/cw/cw_rf.c`, `App/cw/cw_rx_dsp.c`)**: Zero-IF USB (`AF=5`), narrowest ~1.7 kHz IF filter (`REG_43 = 0x0058`), AFC & RX AF noise gate disabled, pitch offset (350–1000 Hz), RIT (`±2.00 kHz`), selectable AGC (Auto/Fast/Slow/Manual), pure RSSI squelch, non-blocking speaker fade-in, **zero-mute fast VFO retuning** (`REG_38/39` + `REG_30 = 0x0200 -> 50 µs -> 0xBFF1`, keeping `AF_DAC` live for ~1.2 ms VCO/PLL lock across any same-band jump), **10 CW tuning steps** (`10 Hz..12.5 kHz`, default `50 Hz`) with immediate-on-press velocity-ramping Virtual VFO flywheel, live **13-bin CWT zero-beat audio spectrum bar**, **one-touch Auto-Zero-Beat** (±5 Hz parabolic peak lock), and a dedicated **CW Pan-Tuner & ±16 kHz Band-Scan** screen (`F + MENU`).
+- **Studio-Grade 24 kHz DAC1 Sidetone & Non-Blocking A1A CW TX (`App/cw/cw_audio.c`, `App/cw/cw_rf.c`, `App/driver/backlight.c`)**: Dedicated 24 kHz 12-bit hardware DAC1 (`PA4`) + `TIM6` + `DMA1_CH3` circular double-buffer sine synthesizer with exact **5.0 ms raised-cosine attack/release**, zero-crossing start, continuous phase, silent idle `TIM6`/DMA parking at static `2048` DC, ultrasonic **24 kHz LCD backlight PWM** (`TIM7`, zero audible whine), and complete immunity to LCD SPI blits (zero entry, first-key, or trailing pops/clicks!). Non-blocking 16-step raised-cosine APC RF keying (`~4.2 ms` edges), fast break-in TX entry with 1 kHz RX paddle polling, VHF VR floor guard (`>= 20`), band-aware PA gate settling (25 ms VHF / 80 ms UHF), and Practice mode (`break_in = 0`, hard zero RF).
+- **Pro 5-Mode Keyer & Crisp Debouncer (`App/cw/cw_keyer.c`)**:
+  - Per-contact asymmetric Kenneth Kuhn integrator debouncer (2 ms press qualification, 3 ms release hysteresis, latched rising-edge capture rejecting 1 ms EMI/`REG_64` spikes without sticky release drag).
+  - Phase-locked intra-character clock (drift-free across 1.4 ms single-line TX LCD blits).
   - `Straight` (with 10 s stuck-key cutoff)
-  - `Curtis A` (Iambic A)
-  - `Enhanced Curtis B` (configurable Dit% / Dah% timing — presets for **Morserino B** 75%/45% and **Classic B** 0%/0%)
+  - `Curtis A` (Iambic A with single-tap memory and clean squeeze stop)
+  - `Pro Enhanced Curtis B` (default `40%/40%`, latency `2/8` — fresh opposite & same-paddle taps always latch while preventing accidental Mode B bite on early squeeze release; **Classic 8044B** `0%/0%` preset also included)
   - `Ultimatic` (last-closed priority with 5 ms opening chatter guard)
   - `Non-Squeeze` (single-lever)
   - Weight (35–65%), Auto Character Space (0/2/3/4 dits), Paddle Latency (0–8/8 dit), and Paddle Swap.
 - **Unmodified Hardware Inputs**: 3.5 mm TRS paddle (via `BK4819 REG_64` 4-state sensing), `SIDE1`/`SIDE2` squeeze paddles, and `PTT` straight key (configurable `PTT`, `3.5MM`, `SIDE`, or `BOTH`).
-- **Fixed-Point RX & TX Decoder (`App/cw/cw_decoder.c`)**: 3-sample median RSSI filter, Q8 adaptive noise floor & peak tracker, 5 SNR margin presets (`+3/+4/+6/+8/+12 dB`), fast WPM lock, 51-symbol ITU + prosign table (`<AS> <KA> <KN> <SK> <VE> <BK> <AR> <BT>`), and `>= 7 dits` (`<ERR>`) word erase.
-- **8 CW Memories & 32 CW Channels**: Ready-to-use ham CW macros with `{CALL}` expansion (plus M1/M2 beacon repeat timer) and pre-populated VHF/UHF CW calling/QRP/beacon frequencies.
+- **Noise-Immune Goertzel Audio & RSSI RX/TX Decoder (`App/cw/cw_rx_dsp.c`, `App/cw/cw_decoder.c`)**: Continuous 8 kHz `TIM3`→`ADC1` (`PA4` + Battery)→`DMA1_CH1` 13-bin Hann-windowed Goertzel passband filter (±75 Hz narrowband CW selectivity with trimmed out-of-band noise floor & QRM skirt rejection), variance-adaptive RSSI fallback, 5 SNR margin presets (`+4/+5/+6/+8/+12 dB`, default `+6 dB`), cold-acquisition confidence gate, 51-symbol ITU + prosign table (`<AS> <KA> <KN> <SK> <VE> <BK> <AR> <BT>`), and `>= 7 dits` (`<ERR>`) word erase.
+- **8 CW Memories, 32 CW Channels & Flashlight**: Ready-to-use ham CW macros with `{CALL}` expansion (plus M1/M2 beacon repeat timer), pre-populated VHF/UHF CW calling/QRP/beacon frequencies, and built-in LED flashlight (`F + *` or Menu).
 
 ---
 
@@ -87,21 +88,24 @@ All data is stored in the per-bank external PY25Q16 flash tail (`0x00B000–0x00
 ### CW Transceiver Home
 | Key | Action |
 | :--- | :--- |
-| `UP` / `DOWN` | Step frequency (or Long Press: adjust WPM) |
-| `0–9` | Direct frequency entry (`*` = clear, `MENU` = apply) |
-| `*` | Cycle RX decoder SNR margin (`+3 / +4 / +6 / +8 / +12 dB`) |
+| `UP` / `DOWN` | Zero-mute **Virtual VFO flywheel** (tap = 1 step immediately, hold = smooth accelerating glide) |
+| `0–9` | Direct frequency entry (`EXIT` = clear, `MENU` = apply) |
+| `*` (short / long) | Short: Cycle RX decoder SNR margin (`+4..+12 dB`) · Long: **Auto-Zero-Beat** onto CW carrier |
 | `MENU` | Open 2-level Hierarchical Main Menu |
 | `EXIT` | Clear RX/TX decoded text panes |
+| `F + MENU` | Open **CW Pan-Tuner & ±16 kHz Band-Scan** (`1/3`: ±10 Hz, `4/6`: ±100 Hz, `7/9`: ±1 kHz, `5`: Auto-ZB, `F`: Scan) |
 | `F + 1` | Open **Quick Mode Hub** (8 training modes in 1 keypress) |
 | `F + 2` | Open **CW Memories** popup (`1–8`/`MENU` send, `*` edit) |
 | `F + 3` | Open **CW Channels** picker (`MENU` = tune, `*` = save current freq) |
 | `F + 4` | Toggle **Practice Mode** (Zero RF vs Break-In TX) |
 | `F + 5` | Cycle TX power (`LOW1..HIGH`) |
-| `F + 6` | Toggle RIT on/off |
-| `F + 7` | Cycle tuning step (`10 Hz..25 kHz`) |
+| `F + 6` | Toggle RIT on/off (zero-mute) |
+| `F + 7` | Cycle tuning step (`10 Hz..12.5 kHz`, 10 CW steps) |
 | `F + 8` | Cycle Keyer Mode |
 | `F + 9` | Cycle Squelch (`0..9`) |
-| `F + 0` | Zero-beat **Spot** tone |
+| `F + 0` | Smart **Auto-Zero-Beat** (or Spot tone if no carrier) |
+| `F + *` | Toggle built-in LED **Flashlight** |
+| `F + EXIT` | Play reference **Spot** tone (always) |
 | `F + UP/DN` | Adjust Keyer WPM (`5..60`) |
 
 ### Hierarchical Menu & Training Screens
@@ -123,7 +127,7 @@ Outputs `build/CW/k1cw.bin` (packaged firmware + assets), `build/CW/k1cw.image.b
 ```bash
 make -C tests all
 ```
-Runs all 12 host test suites (Morse tables, 5-mode keyer, RX/TX decoder, corpora, A/B CRC32 storage & failover, Echo/join/progression, QSO Bot, hierarchical menu, asymmetric debouncer & latched closures, `<ERR>` 7-dit/10-dit erase commands, Guided Explore Keying & mid-session persistence, Smart Coach recommendations) with `-Wall -Wextra -Werror` and renders all 24 LCD screens into `tests/screenshots/`.
+Runs all 16 host test suites (Morse tables, 5-mode keyer, RX/TX decoder, corpora, A/B CRC32 storage & failover, Echo/join/progression, QSO Bot, hierarchical menu, crisp 2 ms/3 ms debouncer & latched closures, `<ERR>` 7-dit/10-dit erase commands, Guided Explore Keying & mid-session persistence, Smart Coach recommendations, 24 kHz DAC1 raised-cosine sidetone synth, Pro Iambic B + phase-locked clock, 13-bin Goertzel RX DSP + Auto-Zero-Beat accuracy, and 30 s static/QRN noise-proof RX decoder) with `-Wall -Wextra -Werror` and renders all 26 LCD screens into `tests/screenshots/`.
 
 ### 3. Multiboot Slot Installation (Safe — Never Overwrites Main)
 Install `build/CW/k1cw.bin` into a user multiboot slot (e.g. Slot 1) using `k1ctl` or UV Studio:

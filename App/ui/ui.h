@@ -13,6 +13,7 @@ typedef enum {
     DISPLAY_HUB,            /* Quick Mode Hub (F+1) */
     DISPLAY_MEMORIES,       /* CW Memories Quick Popup (F+2) */
     DISPLAY_CHANNELS,       /* CW Band/Channel Picker (F+3) */
+    DISPLAY_TUNER,          /* Live CW Audio Pan-Tuner & Band-Scan (F+MENU) */
     DISPLAY_COUNT
 } GUI_DisplayType_t;
 
@@ -22,6 +23,8 @@ void GUI_SelectNextDisplay(GUI_DisplayType_t Display);
 void UI_DisplayWelcome(void);
 void UI_DisplayReleaseKeys(void);
 void UI_ShowToast(const char *line1, const char *line2, uint16_t ms);
+void UI_RenderToBuffer(void);
+bool UI_BlitNextLine(uint8_t *mask);
 void UI_RenderActive(void);
 
 #endif

@@ -55,8 +55,10 @@ static void generate_station(qso_bot_t *q)
 
 static void bot_say(qso_bot_t *q, const char *msg, uint32_t now_ms)
 {
-    strncpy(q->last_bot_tx, msg, sizeof(q->last_bot_tx) - 1u);
-    q->last_bot_tx[sizeof(q->last_bot_tx) - 1u] = '\0';
+    if (q->last_bot_tx != msg) {
+        strncpy(q->last_bot_tx, msg, sizeof(q->last_bot_tx) - 1u);
+        q->last_bot_tx[sizeof(q->last_bot_tx) - 1u] = '\0';
+    }
     MPLAY_SetTiming(&q->player, q->bot_wpm, q->bot_pace, false, 3u, 7u, 0u,
                     gCwCfg.pitch_hz, gCwCfg.tone_shift);
     MPLAY_StartText(&q->player, q->last_bot_tx, gCwCfg.my_call, false, now_ms);

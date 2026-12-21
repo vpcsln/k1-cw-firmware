@@ -46,8 +46,9 @@ typedef struct {
     bool     gate_pending;
     bool     mic_for_squeeze;
     uint32_t freq_10hz;
-    uint32_t gate_at_cyc;
-    uint16_t tone_word;
+    uint32_t gate_at_us;
+    uint32_t pa_ready_us;
+    uint16_t pitch_hz;
     uint16_t r30_on;
     uint16_t r30_off;
     uint16_t last_r36;
@@ -56,15 +57,14 @@ typedef struct {
     uint8_t  pa_ctrl;
     uint8_t  env_min;
     uint16_t xtal_orig;
+    uint16_t reg19_orig;
     uint16_t reg47_orig;
     uint16_t reg48_orig;
     uint16_t reg7d_orig;
-    /* Click-free non-blocking raised-cosine local sidetone envelope */
-    uint8_t  st_gain_max;
-    uint8_t  st_step;       /* 0..7 current envelope step */
-    bool     st_target_on;
-    uint16_t st_want_word;
-    uint32_t st_next_us;
+    /* Non-blocking 16-step raised-cosine RF APC ramp */
+    uint8_t  rf_ramp_step;
+    uint8_t  rf_ramp_target;
+    uint32_t rf_ramp_next_us;
 } cw_rf_sess_t;
 
 /* Diagnostic snapshot for Paddle Check screen */
@@ -74,6 +74,7 @@ typedef struct {
     bool     ptt_raw;
     bool     jack_armed;
     uint16_t reg64_amp;
+    uint16_t reg64_peak;
 } cw_hw_diag_t;
 
 /* Load read-only radio calibration from PY25Q16 0x010000. */
@@ -91,21 +92,31 @@ bool     CW_RF_IsRxValid(uint32_t freq_10hz);
 bool     CW_RF_IsTxAllowed(uint32_t freq_10hz, bool unlocked);
 int16_t  CW_RF_RssiToDbm(uint16_t raw_rssi, uint32_t freq_10hz);
 
-/* Pure CW RX setup & squelch / speaker management. */
+/* Pure CW RX setup, zero-mute smooth fast retune, & non-blocking speaker fade. */
 void     CW_RF_EnterRx(uint32_t freq_10hz, int16_t rit_10hz, uint16_t pitch_hz,
                        uint8_t squelch, uint8_t agc_mode, int16_t xtal_cal);
+bool     CW_RF_TuneRxFast(uint32_t freq_10hz, int16_t rit_10hz, uint16_t pitch_hz,
+                          uint8_t squelch, uint8_t agc_mode, int16_t xtal_cal);
+void     CW_RF_ServiceRxFade(void);
+void     CW_RF_CancelRxFade(void);
+void     CW_RF_MuteSpeaker(void);
 void     CW_RF_SetRxSpeaker(bool on);
 bool     CW_RF_PollSquelch(uint8_t squelch, uint32_t freq_10hz);
 uint16_t CW_RF_ReadRssi(void);
 void     CW_RF_SetGreenLed(bool on);
 void     CW_RF_SetRedLed(bool on);
 
+/* Fast CW sub-band RSSI sweep (fills out_rssi[0..count-1]). */
+void     CW_RF_BandScan(uint32_t start_10hz, uint32_t step_10hz,
+                        uint8_t count, uint16_t *out_rssi);
+
 /* Pure A1A CW TX session (or zero-RF practice if rf_en == false). */
 void     CW_RF_TxBegin(cw_rf_sess_t *s, bool rf_en, uint32_t freq_10hz,
                        uint8_t power, uint16_t pitch_hz, uint8_t sidetone_vol,
                        int16_t xtal_cal, bool mic_for_squeeze);
-void     CW_RF_TxKeySet(cw_rf_sess_t *s, bool down, void (*poll_fn)(void *), void *poll_arg);
+void     CW_RF_TxKeySet(cw_rf_sess_t *s, bool down);
 void     CW_RF_TxService(cw_rf_sess_t *s);
+bool     CW_RF_TxIsRampBusy(const cw_rf_sess_t *s);
 void     CW_RF_TxEnd(cw_rf_sess_t *s);
 
 /* Hard zero-RF local audio session for Morse Trainer, QSO Bot, Free Keyer & Spot. */
@@ -113,12 +124,15 @@ void     CW_RF_LocalBegin(cw_rf_sess_t *s, uint8_t sidetone_vol, bool mic_for_sq
 void     CW_RF_LocalToneSet(cw_rf_sess_t *s, uint16_t hz);
 void     CW_RF_LocalService(cw_rf_sess_t *s);
 void     CW_RF_LocalSetVol(cw_rf_sess_t *s, uint8_t sidetone_vol);
+void     CW_RF_LocalSetMic(cw_rf_sess_t *s, bool on);
 void     CW_RF_LocalEnd(cw_rf_sess_t *s);
 
 /* 3.5 mm TRS 4-state paddle, SIDE1/2 squeeze, and PTT hardware readers. */
 uint8_t  CW_RF_ReadInputsRaw(uint8_t key_cfg, bool in_session, bool jack_armed);
 void     CW_RF_ReadDiag(bool in_session, cw_hw_diag_t *out);
 void     CW_RF_ResetJackArm(void);
+bool     CW_RF_IsJackArmed(void);
+bool     CW_RF_IsMicActive(void);
 bool     CW_RF_ServiceJackArm(uint8_t key_cfg, uint32_t tick_10ms, uint8_t *triggered_raw);
 
 /* Utility: BK4829 tone register word for Hz. */

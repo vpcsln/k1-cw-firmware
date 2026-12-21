@@ -9,8 +9,12 @@
 #include "misc.h"
 #include "settings.h"
 
-#define PWM_FREQ          4000u
-#define DUTY_CYCLE_LEVELS 32u
+/* 24 kHz ultrasonic PWM (48 MHz / 100 / 20 = 24,000 Hz exact, 480 kHz DMA):
+ * eliminates audible 4 kHz VDD/VDDA backlight whine on PA4 DAC1 audio, runs
+ * less DMA bus traffic than stock 512 kHz, and matches TIM6 (24 kHz) & TIM3
+ * (8 kHz * 3) with zero audible intermodulation beat. */
+#define PWM_FREQ          24000u
+#define DUTY_CYCLE_LEVELS 20u
 #define DUTY_CYCLE_ON_VALUE  GPIO_PIN_MASK(GPIO_PIN_BACKLIGHT)
 #define DUTY_CYCLE_OFF_VALUE (DUTY_CYCLE_ON_VALUE << 16)
 #define TIMx        TIM7
@@ -28,7 +32,7 @@ static int16_t targetBrightness  = 0;
 static int16_t fadeStep          = 0;
 
 static const uint8_t kBlTable[11] = {
-    0, 8, 16, 24, 32, 48, 72, 104, 150, 200, 255
+    0, 13, 26, 39, 52, 64, 90, 115, 154, 204, 255
 };
 
 static void BACKLIGHT_SetHardwareBrightness(uint8_t brightness)
@@ -80,7 +84,7 @@ void BACKLIGHT_InitHardware(void)
                           LL_DMA_MEMORY_INCREMENT |
                           LL_DMA_PDATAALIGN_WORD |
                           LL_DMA_MDATAALIGN_WORD |
-                          LL_DMA_PRIORITY_HIGH);
+                          LL_DMA_PRIORITY_LOW);
 
     LL_DMA_SetMemoryAddress(DMA1, DMA_CHANNEL, (uint32_t)dutyCycle);
     LL_DMA_SetPeriphAddress(DMA1, DMA_CHANNEL, (uint32_t)(&GPIO_PORT(GPIO_PIN_BACKLIGHT)->BSRR));

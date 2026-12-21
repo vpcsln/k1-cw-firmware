@@ -10,6 +10,8 @@ COMMON_SRC = \
 	../App/external/printf/printf.c \
 	../App/cw/morse_tables.c \
 	../App/cw/cw_storage.c \
+	../App/cw/cw_audio.c \
+	../App/cw/cw_rx_dsp.c \
 	../App/cw/cw_keyer.c \
 	../App/cw/cw_decoder.c \
 	../App/trainer/cw_corpora.c \
@@ -29,11 +31,11 @@ all: test shots
 
 build/test_main: test_main.c $(COMMON_SRC)
 	@mkdir -p build
-	$(CC) $(CFLAGS) -o $@ test_main.c $(COMMON_SRC)
+	$(CC) $(CFLAGS) -o $@ test_main.c $(COMMON_SRC) -lm
 
 build/render_ui_shots: render_ui_shots.c $(COMMON_SRC)
 	@mkdir -p build screenshots
-	$(CC) $(CFLAGS) -o $@ render_ui_shots.c $(COMMON_SRC)
+	$(CC) $(CFLAGS) -o $@ render_ui_shots.c $(COMMON_SRC) -lm
 
 test: build/test_main
 	./build/test_main

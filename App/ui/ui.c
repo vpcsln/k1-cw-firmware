@@ -64,7 +64,7 @@ void UI_ShowToast(const char *line1, const char *line2, uint16_t ms)
     gUpdateDisplay   = true;
 }
 
-void UI_RenderActive(void)
+void UI_RenderToBuffer(void)
 {
     gUpdateDisplay = false;
     gUpdateStatus  = false;
@@ -94,6 +94,9 @@ void UI_RenderActive(void)
         case DISPLAY_CHANNELS:
             UI_TrxRenderChannels();
             break;
+        case DISPLAY_TUNER:
+            UI_TrxRenderTuner();
+            break;
         default:
             UI_TrxRender();
             break;
@@ -107,7 +110,29 @@ void UI_RenderActive(void)
             GUI_DisplaySmallest(s_toast_l2, 16u, 33u, false, true);
         s_toast_until_ms = 0u;
     }
+}
 
+bool UI_BlitNextLine(uint8_t *mask)
+{
+    if (!mask || *mask == 0u)
+        return false;
+    for (uint8_t bit = 0u; bit < 8u; bit++) {
+        const uint8_t m = (uint8_t)(1u << bit);
+        if ((*mask & m) != 0u) {
+            *mask &= (uint8_t)~m;
+            if (bit == 0u)
+                ST7565_BlitStatusLine();
+            else
+                ST7565_BlitLine(bit - 1u);
+            return true;
+        }
+    }
+    return false;
+}
+
+void UI_RenderActive(void)
+{
+    UI_RenderToBuffer();
     ST7565_BlitStatusLine();
     ST7565_BlitFullScreen();
 }

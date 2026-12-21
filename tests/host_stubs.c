@@ -79,9 +79,20 @@ void PY25Q16_WriteBuffer(uint32_t Address, const void *pBuffer, uint32_t Size, b
 uint8_t MB_GetRunningSlot(void) { return 1u; }
 uint8_t MB_GetActiveBank(void)  { return 1u; }
 
-void ST7565_BlitFullScreen(void) {}
-void ST7565_BlitStatusLine(void) {}
-void ST7565_BlitLine(unsigned line) { (void)line; }
+uint32_t gSimStatusBlits = 0u;
+uint32_t gSimLineBlits[FRAME_LINES] = { 0u };
+
+void ST7565_BlitFullScreen(void)
+{
+    for (unsigned i = 0u; i < FRAME_LINES; i++)
+        gSimLineBlits[i]++;
+}
+void ST7565_BlitStatusLine(void) { gSimStatusBlits++; }
+void ST7565_BlitLine(unsigned line)
+{
+    if (line < FRAME_LINES)
+        gSimLineBlits[line]++;
+}
 void ST7565_DrawLine(const unsigned int Column, const unsigned int Line, const uint8_t *pBitmap, const unsigned int Size)
 { (void)Column; (void)Line; (void)pBitmap; (void)Size; }
 void ST7565_ContrastAndInv(void) {}
@@ -96,6 +107,9 @@ int16_t CW_RF_RssiToDbm(uint16_t raw_rssi, uint32_t freq_10hz)
 }
 
 void _putchar(char c) { (void)c; }
+
+uint32_t SCHEDULER_GetTick10ms(void) { return 100u; }
+uint32_t SCHEDULER_NowMs(void)       { return 1000u; }
 
 /* Export current 128x64 ST7565 framebuffer (status line + 7 pages) as a crisp
  * 4x-upscaled 512x256 RGB PPM image (classic dark-green-on-amber/ice LCD look). */
